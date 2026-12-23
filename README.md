@@ -198,4 +198,4 @@ Set the version in `Cargo.toml` and `tauri.conf.json`, write `.github/releases/v
 
 ## Licence
 
-[MIT](LICENSE). DeckHand isn't made or endorsed by Sony. The apps and films in the pictures are made up.
+[MIT](LICENSE).
