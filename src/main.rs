@@ -1,0 +1,375 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod config;
+mod engine;
+mod gamepad;
+mod host;
+mod inject;
+mod media;
+mod pad;
+mod shell;
+
+use config::Config;
+use engine::Ui;
+use host::{shared, Shared};
+use serde_json::{json, Value};
+use std::sync::atomic::Ordering::Relaxed;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_autostart::ManagerExt;
+
+type Res<T> = Result<T, String>;
+
+fn save(app: &AppHandle, f: impl FnOnce(&mut Config)) -> Res<Value> {
+    let sh = shared(app);
+    let cfg = {
+        let mut slot = sh.config.write().unwrap();
+        let mut c = Config::clone(&slot);
+        f(&mut c);
+        *slot = std::sync::Arc::new(c.clone());
+        c
+    };
+    cfg.save()?;
+    host::refresh_front(app);
+    let v = json!({ "config": cfg, "bindings": bindings(&cfg) });
+    let _ = app.emit("config", v.clone());
+    Ok(v)
+}
+
+/// The action every button has in every profile, defaults filled in.
+fn bindings(cfg: &Config) -> Value {
+    config::PROFILES
+        .iter()
+        .map(|(p, _)| {
+            let m: serde_json::Map<String, Value> = pad::BUTTONS
+                .iter()
+                .filter(|b| **b != "ps")
+                .flat_map(|b| [b.to_string(), format!("create+{b}")])
+                .filter(|b| b != "create+create")
+                .map(|b| (b.clone(), json!(cfg.action(p, &b))))
+                .collect();
+            (p.to_string(), Value::Object(m))
+        })
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+#[tauri::command]
+fn boot(app: AppHandle) -> Value {
+    let sh = shared(&app);
+    let cfg = Config::clone(&sh.config.read().unwrap());
+    let status = sh.status.lock().unwrap().clone();
+    json!({
+        "status": status,
+        "bindings": bindings(&cfg),
+        "config": cfg,
+        "actions": config::ACTIONS,
+        "profiles": config::PROFILES,
+        "autostart": app.autolaunch().is_enabled().unwrap_or(false),
+    })
+}
+
+#[tauri::command(async)]
+fn windows() -> Vec<shell::Win> {
+    shell::sta(shell::windows).unwrap_or_default()
+}
+
+#[tauri::command(async)]
+fn capture(id: isize) -> Option<String> {
+    shell::capture(shell::hwnd(id))
+}
+
+#[tauri::command(async)]
+fn apps() -> Vec<shell::App> {
+    shell::sta(shell::apps).unwrap_or_default()
+}
+
+/// `kind` is "app" for an app id, "file" for a path's icon, "video" for a frame.
+#[tauri::command(async)]
+fn picture(kind: String, id: String) -> Option<String> {
+    shell::sta(move || match kind.as_str() {
+        "app" => shell::picture(&format!("shell:AppsFolder\\{id}"), 96, false),
+        "video" => shell::picture(&id, 480, true),
+        _ => shell::picture(&id, 96, false),
+    })
+    .flatten()
+}
+
+#[tauri::command(async)]
+fn films(app: AppHandle) -> Vec<media::Film> {
+    let show = shared(&app).config.read().unwrap().show_films;
+    if show { media::shelf() } else { Vec::new() }
+}
+
+#[tauri::command(async)]
+fn sound() -> Value {
+    shell::sta(|| json!({ "volume": media::volume(), "playing": media::now_playing() })).unwrap_or_default()
+}
+
+#[tauri::command(async)]
+fn set_volume(level: Option<u8>, muted: Option<bool>) -> Option<media::Volume> {
+    shell::sta(move || media::set_volume(level, muted)).flatten()
+}
+
+#[tauri::command(async)]
+fn media_command(what: String) {
+    shell::sta(move || media::media_command(&what));
+}
+
+/// Closes the deck, then does something that brings another window to the front.
+fn leave(app: &AppHandle, f: impl FnOnce() -> bool + Send + 'static) -> Res<()> {
+    host::set_ui(app, Ui::None);
+    match shell::sta(f) {
+        Some(true) => Ok(()),
+        _ => {
+            host::toast(app, "warn", "That didn't open", "Windows refused to start it.");
+            Err("not opened".into())
+        }
+    }
+}
+
+#[tauri::command(async)]
+fn activate(app: AppHandle, id: isize) -> Res<()> {
+    leave(&app, move || {
+        shell::activate(shell::hwnd(id));
+        true
+    })
+}
+
+#[tauri::command(async)]
+fn close_window(id: isize) {
+    shell::close(shell::hwnd(id));
+}
+
+#[tauri::command(async)]
+fn open_app(app: AppHandle, id: String) -> Res<()> {
+    leave(&app, move || shell::launch_app(&id))
+}
+
+#[tauri::command(async)]
+fn play(app: AppHandle, path: String, at: u64) -> Res<()> {
+    leave(&app, move || media::play(&path, at))
+}
+
+#[tauri::command(async)]
+fn system(app: AppHandle, what: String) -> Res<()> {
+    if what == "pad_off" {
+        let serial = shared(&app).pad_serial.lock().unwrap().clone().ok_or("no pad")?;
+        host::set_ui(&app, Ui::None);
+        return shell::disconnect_bluetooth(&serial).then_some(()).ok_or_else(|| "The pad stayed connected".into());
+    }
+    host::set_ui(&app, Ui::None);
+    // Let the deck finish closing, so the keys below reach the app behind it.
+    std::thread::sleep(std::time::Duration::from_millis(220));
+    let keys: &[u16] = match what.as_str() {
+        "lock" => {
+            shell::lock();
+            return Ok(());
+        }
+        "sleep" => {
+            shell::sleep();
+            return Ok(());
+        }
+        "quit" => {
+            app.exit(0);
+            return Ok(());
+        }
+        "start" => &[0x5b],
+        "taskview" => &[0x5b, 0x09],
+        "desktop" => &[0x5b, 0x44],
+        "quick" => &[0x5b, 0x41],
+        "notifications" => &[0x5b, 0x4e],
+        "search" => &[0x5b, 0x53],
+        "screenshot" => &[0x5b, 0x2c],
+        _ => return Err("unknown".into()),
+    };
+    inject::chord(keys);
+    Ok(())
+}
+
+/// Installs the ViGEmBus driver with Windows' own package manager, which checks the download.
+/// Windows asks for permission itself. Resolves once games can be offered an Xbox pad.
+#[tauri::command(async)]
+fn add_game_support(app: AppHandle) -> Res<()> {
+    use std::os::windows::process::CommandExt;
+    const NO_WINDOW: u32 = 0x0800_0000;
+    // By its full path: a bare name would also be looked for beside DeckHand.exe.
+    let winget = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
+        .join(r"Microsoft\WindowsApps\winget.exe");
+    let done = std::process::Command::new(winget)
+        .args(["install", "--id", "ViGEm.ViGEmBus", "--exact", "--source", "winget", "--silent"])
+        .args(["--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"])
+        .creation_flags(NO_WINDOW)
+        .status()
+        .map_err(|_| "Windows' package manager isn't available. Get ViGEmBus from its GitHub page instead.")?;
+    for _ in 0..20 {
+        if shared(&app).gamepad.driver() == gamepad::Driver::Ready {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+    }
+    Err(if done.success() { "Installed. Restart the PC to finish." } else { "The driver wasn't installed." }.into())
+}
+
+#[tauri::command]
+fn set_ui(app: AppHandle, ui: String) {
+    let ui = match ui.as_str() {
+        "deck" => Ui::Deck,
+        "keyboard" => Ui::Keyboard,
+        _ => Ui::None,
+    };
+    host::set_ui(&app, ui);
+}
+
+#[tauri::command]
+fn set_paused(app: AppHandle, paused: bool) {
+    host::set_paused(&app, paused);
+}
+
+#[tauri::command]
+fn watch_pad(app: AppHandle, on: bool) {
+    shared(&app).watch.store(on, Relaxed);
+}
+
+#[tauri::command]
+fn tick(app: AppHandle, edge: bool) {
+    if edge {
+        shared(&app).rumble(80, 0, 30);
+    } else {
+        shared(&app).rumble(0, 45, 14);
+    }
+}
+
+#[tauri::command]
+fn type_text(text: String) {
+    inject::text(&text);
+}
+
+#[tauri::command]
+fn press_keys(combo: String) -> Res<()> {
+    inject::chord(&inject::parse_combo(&combo).ok_or("unknown key")?);
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn set_option(app: AppHandle, key: String, value: Value) -> Res<Value> {
+    if key == "autostart" {
+        let a = app.autolaunch();
+        if value == json!(true) { a.enable() } else { a.disable() }.map_err(|e| e.to_string())?;
+        return Ok(json!({ "autostart": a.is_enabled().unwrap_or(false) }));
+    }
+    // Set by name through JSON, so an unknown key or a wrong type is rejected as a whole.
+    let mut v = serde_json::to_value(&**shared(&app).config.read().unwrap()).map_err(|e| e.to_string())?;
+    let slot = v.get_mut(&key).ok_or("unknown option")?;
+    let value = match value.as_f64() {
+        Some(n) if slot.is_number() => json!(n.clamp(1.0, 10.0)),
+        _ => value,
+    };
+    *slot = value;
+    let new: Config = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    save(&app, |c| *c = new)
+}
+
+#[tauri::command(async)]
+fn set_binding(app: AppHandle, profile: String, button: String, action: Option<String>) -> Res<Value> {
+    let known = |b: &str| b != "ps" && pad::BUTTONS.contains(&b);
+    let base = button.strip_prefix("create+").unwrap_or(&button);
+    if !known(base)
+        || !config::PROFILES.iter().any(|p| p.0 == profile)
+        || action.as_ref().is_some_and(|a| !config::ACTIONS.iter().any(|x| x.0 == a))
+    {
+        return Err("unknown binding".into());
+    }
+    save(&app, |c| {
+        let m = c.bindings.entry(profile.clone()).or_default();
+        match action {
+            Some(a) if a != config::default_action(&profile, &button) => m.insert(button, a),
+            _ => m.remove(&button),
+        };
+        c.bindings.retain(|_, m| !m.is_empty());
+    })
+}
+
+#[tauri::command(async)]
+fn set_app_profile(app: AppHandle, exe: String, profile: Option<String>) -> Res<Value> {
+    if exe.is_empty() || profile.as_ref().is_some_and(|p| !config::PROFILES.iter().any(|x| x.0 == p)) {
+        return Err("unknown profile".into());
+    }
+    save(&app, |c| {
+        match profile {
+            Some(p) => c.app_profiles.insert(exe, p),
+            None => c.app_profiles.remove(&exe),
+        };
+    })
+}
+
+#[tauri::command(async)]
+fn set_pinned(app: AppHandle, ids: Vec<String>) -> Res<Value> {
+    save(&app, |c| c.pinned = Some(ids))
+}
+
+fn overlay(app: &tauri::App, label: &str, page: &str, w: f64, h: f64) -> tauri::Result<tauri::WebviewWindow> {
+    WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
+        .title("DeckHand")
+        .inner_size(w, h)
+        .transparent(true)
+        .decorations(false)
+        .shadow(false)
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focused(false)
+        .focusable(false)
+        .visible(false)
+        .build()
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| host::set_ui(app, Ui::Deck)))
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
+        .manage(Shared::new())
+        .invoke_handler(tauri::generate_handler![
+            boot, windows, capture, apps, picture, films, sound, set_volume, media_command, activate, close_window,
+            open_app, play, system, set_ui, set_paused, watch_pad, add_game_support, tick, type_text, press_keys, set_option,
+            set_binding, set_app_profile, set_pinned
+        ])
+        .setup(|app| {
+            overlay(app, "deck", "deck.html", 1280.0, 720.0)?;
+            overlay(app, "osk", "osk.html", 1000.0, 400.0)?;
+            overlay(app, "hud", "hud.html", 1100.0, 340.0)?.set_ignore_cursor_events(true)?;
+
+            let item = |id: &str, text: &str| MenuItem::with_id(app, id, text, true, None::<&str>);
+            let menu = Menu::with_items(
+                app,
+                &[&item("deck", "Open the deck")?, &item("pause", "Pause or resume the pad")?, &item("quit", "Quit")?],
+            )?;
+            TrayIconBuilder::new()
+                .icon(app.default_window_icon().expect("bundled icon").clone())
+                .tooltip("DeckHand")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, e| match e.id().as_ref() {
+                    "deck" => host::set_ui(app, Ui::Deck),
+                    "pause" => host::set_paused(app, !shared(app).paused.load(Relaxed)),
+                    _ => app.exit(0),
+                })
+                .on_tray_icon_event(|tray, e| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state, .. } = e {
+                        if button_state == tauri::tray::MouseButtonState::Up {
+                            host::set_ui(tray.app_handle(), Ui::Deck);
+                        }
+                    }
+                })
+                .build(app)?;
+
+            let h = app.handle().clone();
+            std::thread::spawn(move || host::watch_front(h));
+            let h = app.handle().clone();
+            std::thread::spawn(move || host::run_pad(h));
+            Ok(())
+        })
+        .run(tauri::generate_context!())
+        .expect("DeckHand could not start");
+}

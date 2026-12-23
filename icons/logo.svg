@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- The letter D as part of a pad: the lightbar is its stem, the thumbstick sits in its bowl. -->
+  <rect width="64" height="64" rx="15" fill="#1b1e27" />
+  <rect x="10.500" y="11" width="6.500" height="42" rx="3.250" fill="#3b78ff" />
+  <path d="M23.500 11H33A21 21 0 0 1 33 53H23.500A2.500 2.500 0 0 1 21 50.500V13.500A2.500 2.500 0 0 1 23.500 11Z" fill="#f0f1f5" />
+  <circle cx="36" cy="32" r="11.500" fill="#1b1e27" />
+  <circle cx="36" cy="32" r="7.500" fill="#f0f1f5" />
+</svg>

@@ -1,0 +1,16 @@
+html { font-size: 3.7vh; }
+body { height: 100vh; padding: .4rem; transition: opacity .12s, transform .12s; }
+body.closed { opacity: 0; transform: translateY(.8rem); }
+#keys { height: 100%; padding: .8rem; border-radius: 1.6rem; background: var(--ink); border: .08rem solid var(--frame-2); display: grid; grid-template-rows: repeat(5, 1fr); gap: .45rem; }
+.line { display: flex; gap: .45rem; }
+.k { flex: 1 1 0; display: flex; align-items: center; justify-content: center; gap: .5rem; border-radius: .9rem; background: var(--frame); font: 600 1.55rem/1 var(--display); white-space: nowrap; transition: background .07s, color .07s, transform .07s; }
+.k.w { flex-grow: 1.7; font-size: 1.05rem; }
+.k.space { flex-grow: 4; font-size: 1.05rem; }
+.k.com { font-size: 1.15rem; }
+.k .glyph { font-size: .8rem; }
+.k.on { background: var(--frame-2); color: var(--shell); outline: .1rem solid var(--shell); }
+.k.focus { background: var(--shell); color: var(--ink); transform: scale(1.08); z-index: 1; }
+.k.focus .glyph { background: var(--ink); color: var(--shell); }
+.k.hit { background: var(--bar); color: #fff; }
+.k.w.focus { transform: scale(1.04); }
+.k.space.focus { transform: none; }
