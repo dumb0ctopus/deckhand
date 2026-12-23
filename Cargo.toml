@@ -1,6 +1,6 @@
 [package]
 name = "deckhand"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "DeckHand: drive a Windows PC from the sofa with a DualSense"
 license = "MIT"
@@ -33,6 +33,7 @@ features = [
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",
   "Win32_Media_Audio_Endpoints",
+  "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_Storage_Packaging_Appx",
   "Win32_Storage_Xps",
@@ -40,6 +41,8 @@ features = [
   "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant",
   "Win32_System_IO",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Ole",
   "Win32_System_Power",
   "Win32_System_Shutdown",
   "Win32_System_Threading",

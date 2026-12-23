@@ -7,7 +7,9 @@ mod host;
 mod inject;
 mod media;
 mod pad;
+mod rights;
 mod shell;
+mod taskbar;
 
 use config::Config;
 use engine::Ui;
@@ -16,7 +18,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::Ordering::Relaxed;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::ManagerExt;
 
 type Res<T> = Result<T, String>;
@@ -67,7 +69,21 @@ fn boot(app: AppHandle) -> Value {
         "actions": config::ACTIONS,
         "profiles": config::PROFILES,
         "autostart": app.autolaunch().is_enabled().unwrap_or(false),
+        "rights": rights::rights(),
     })
+}
+
+/// Restarts DeckHand as administrator, or as an ordinary program again.
+#[tauri::command(async)]
+fn set_admin(app: AppHandle, on: bool) -> Res<()> {
+    if on != rights::is_admin() {
+        match shell::sta(move || if on { rights::raise() } else { rights::lower() }) {
+            Some(true) => app.exit(0),
+            _ if on => return Err("Windows didn't allow it, so nothing changed.".into()),
+            _ => return Err("That didn't work. Quit DeckHand and open it again instead.".into()),
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -194,6 +210,10 @@ fn system(app: AppHandle, what: String) -> Res<()> {
 fn add_game_support(app: AppHandle) -> Res<()> {
     use std::os::windows::process::CommandExt;
     const NO_WINDOW: u32 = 0x0800_0000;
+    if rights::is_admin() {
+        // Any program of the user's could swap the file started below for its own.
+        return Err("Turn off Control administrator apps first, then try again.".into());
+    }
     // By its full path: a bare name would also be looked for beside DeckHand.exe.
     let winget = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
         .join(r"Microsoft\WindowsApps\winget.exe");
@@ -268,6 +288,9 @@ fn set_option(app: AppHandle, key: String, value: Value) -> Res<Value> {
     };
     *slot = value;
     let new: Config = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    if key == "show_on_taskbar" {
+        taskbar::show(new.show_on_taskbar);
+    }
     save(&app, |c| *c = new)
 }
 
@@ -310,7 +333,13 @@ fn set_pinned(app: AppHandle, ids: Vec<String>) -> Res<Value> {
 }
 
 fn overlay(app: &tauri::App, label: &str, page: &str, w: f64, h: f64) -> tauri::Result<tauri::WebviewWindow> {
+    let mut data = app.path().app_local_data_dir()?;
+    if rights::is_admin() {
+        // The browser engine can't share its files between copies with different rights.
+        data.push("admin");
+    }
     WebviewWindowBuilder::new(app, label, WebviewUrl::App(page.into()))
+        .data_directory(data)
         .title("DeckHand")
         .inner_size(w, h)
         .transparent(true)
@@ -326,13 +355,14 @@ fn overlay(app: &tauri::App, label: &str, page: &str, w: f64, h: f64) -> tauri::
 }
 
 fn main() {
+    rights::start();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| host::set_ui(app, Ui::Deck)))
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(Shared::new())
         .invoke_handler(tauri::generate_handler![
             boot, windows, capture, apps, picture, films, sound, set_volume, media_command, activate, close_window,
-            open_app, play, system, set_ui, set_paused, watch_pad, add_game_support, tick, type_text, press_keys, set_option,
+            open_app, play, system, set_ui, set_paused, watch_pad, add_game_support, set_admin, tick, type_text, press_keys, set_option,
             set_binding, set_app_profile, set_pinned
         ])
         .setup(|app| {
@@ -363,6 +393,9 @@ fn main() {
                     }
                 })
                 .build(app)?;
+
+            let on = shared(app.handle()).config.read().unwrap().show_on_taskbar;
+            taskbar::start(app.handle().clone(), on);
 
             let h = app.handle().clone();
             std::thread::spawn(move || host::watch_front(h));

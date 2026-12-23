@@ -392,6 +392,9 @@ pub fn apps() -> Vec<App> {
 
 pub fn open(target: &str, args: Option<&str>) -> bool {
     crate::inject::claim_foreground_right();
+    if crate::rights::is_admin() {
+        return crate::rights::open_as_user(target, args).is_ok();
+    }
     let args = args.map(HSTRING::from);
     unsafe {
         let r = ShellExecuteW(

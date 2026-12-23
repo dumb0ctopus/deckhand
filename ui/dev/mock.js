@@ -8,18 +8,19 @@ const names = ['WhatsApp', 'Google Chrome', 'Brave', 'VLC media player', 'Spotif
 const profiles = [['desktop', 'Desktop'], ['menu', 'Menus'], ['browser', 'Browser'], ['webvideo', 'Web video'], ['player', 'Movies'], ['game', 'Game'], ['native', 'Game, own support']];
 const actions = [['none', 'Nothing', 'General'], ['keyboard', 'On-screen keyboard', 'General'], ['click.left', 'Left click', 'Pointer'], ['click.right', 'Right click', 'Pointer'], ['air', 'Aim by tilting (hold)', 'Pointer'], ['key:win', 'Start menu', 'Windows'], ['switch.next', 'Next window', 'Windows'], ['key:win+tab', 'Task view', 'Windows'], ['key:esc', 'Escape', 'Keys'], ['key:enter', 'Enter', 'Keys'], ['key:ctrl+c', 'Copy', 'Editing'], ['vol.mute', 'Mute', 'Sound']];
 const buttons = ['cross', 'circle', 'square', 'triangle', 'up', 'down', 'left', 'right', 'l1', 'r1', 'l2', 'r2', 'l3', 'r3', 'create', 'options', 'pad', 'mute'];
-const config = { pointer_speed: 5, scroll_speed: 5, touch_speed: 6, air_speed: 4, tap_to_click: true, natural_scroll: false, haptics: true, trigger_feel: true, lightbar: true, show_films: true, game_pad: true, air_flip_x: false, air_flip_y: false, app_profiles: {}, bindings: { desktop: { circle: 'key:esc' } }, pinned: null };
+const config = { pointer_speed: 5, scroll_speed: 5, touch_speed: 6, air_speed: 4, tap_to_click: true, natural_scroll: false, haptics: true, trigger_feel: true, lightbar: true, show_films: true, show_on_taskbar: true, game_pad: true, air_flip_x: false, air_flip_y: false, app_profiles: {}, bindings: { desktop: { circle: 'key:esc' } }, pinned: null };
 const bindings = () => Object.fromEntries(profiles.map(([p]) => [p, Object.fromEntries(buttons.flatMap((b, i) => [b, `create+${b}`].map((k) => [k, config.bindings[p]?.[k] ?? (p === 'game' || p === 'native' ? 'none' : actions[(i + 2) % actions.length][0])])))]));
 const saved = () => ({ config: structuredClone(config), bindings: bindings() });
 let volume = { level: 45, muted: false };
 const api = {
-  boot: () => ({ ...saved(), actions, profiles, autostart: false, status: { connected: true, bluetooth: true, battery: 65, charging: false, profile: 'desktop', profile_label: 'Desktop', app: 'whatsapp', exe: 'whatsapp.exe', paused: false, driver: 'missing' } }),
+  boot: () => ({ ...saved(), actions, profiles, autostart: false, rights: 'ordinary', status: { connected: true, bluetooth: true, battery: 65, charging: false, profile: 'desktop', profile_label: 'Desktop', app: 'whatsapp', exe: 'whatsapp.exe', paused: false, driver: 'missing' } }),
   windows: () => ['WhatsApp', 'Google Chrome', 'File Explorer', 'Visual Studio Code', 'Spotify', 'Terminal', 'Word'].map((n, i) => ({ id: i, app: n, title: `${n}, a window with quite a long title`, exe: 'x', icon: n, minimized: i === 4 })),
   capture: ({ id }) => (id === 4 ? null : art(id * 50)),
   apps: () => names.map((n) => ({ id: n, name: n })).sort((a, b) => a.name.localeCompare(b.name)),
   picture: ({ kind, id }) => (kind === 'video' ? (hue(id) % 3 ? art(hue(id)) : null) : icon(hue(id))),
   films: () => [['A Show S01E03', 2163605], ['A Film', 5823261], ['A Show S01E04', 0], ['Another Film', 0]].map(([title, at], i) => ({ path: `${title}${i}`, title, folder: 'Videos', at, up_next: i === 2 })),
   sound: () => ({ volume, playing: { title: 'A song', artist: 'Someone', playing: true } }),
+  set_admin: () => new Promise((_, no) => setTimeout(() => no('Windows didn\'t allow it, so nothing changed.'), 3000)),
   add_game_support: () => new Promise((_, no) => setTimeout(() => no("The driver wasn't installed."), 3000)),
   set_volume: (v) => (volume = { level: v.level ?? volume.level, muted: v.muted ?? volume.muted }),
   set_option: ({ key, value }) => { config[key] = value; return saved(); },

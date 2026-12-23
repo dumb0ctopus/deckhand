@@ -444,6 +444,22 @@ function settings() {
   } else {
     games = toggle('game_pad', 'Show games an Xbox pad', 'Most games expect one. If a game sees two pads, pick Game, own support for it above.');
   }
+  // Windows keeps ordinary programs from controlling the ones that run as administrator.
+  const admin = boot.rights === 'admin';
+  const reach = boot.rights !== 'fixed' && line('admin', 'Control administrator apps',
+    state.reach ?? (admin ? 'On until DeckHand closes. Apps you open still start as normal.'
+      : 'Lets the pad use Task Manager and others like it, until DeckHand closes. Windows will ask for permission.'),
+    h('span', { class: `switch${admin ? ' on' : ''}` }, h('i')), async () => {
+      if (state.moving) return;
+      state.moving = true;
+      state.reach = admin ? 'Restarting…' : 'Say yes to the Windows prompt with a mouse or keyboard: the pad can\'t reach it.';
+      redraw();
+      // When it works, this copy closes and another takes over.
+      state.reach = await invoke('set_admin', { on: !admin }).then(() => state.reach, (why) => String(why));
+      state.moving = false;
+      redraw();
+    });
+  if (reach) reach.hints = [['cross', admin ? 'Turn off' : 'Turn on']];
   const quit = line('quit', 'Quit DeckHand', 'The pad stops controlling the PC.', '', (el) => twice(el, () => invoke('system', { what: 'quit' })));
   return [h('div', { class: 'settings' },
     section('Pointing', perApp,
@@ -463,7 +479,9 @@ function settings() {
       section('Games', games),
       section('DeckHand',
         toggle('show_films', 'Keep watching on Home', 'Shows files from VLC\'s history and your Videos folder.'),
+        toggle('show_on_taskbar', 'Show on the taskbar', 'Its button opens the deck.'),
         toggle('autostart', 'Start with Windows', 'Waits in the tray until the pad connects.', boot.autostart),
+        reach,
         quit)))];
 }
 

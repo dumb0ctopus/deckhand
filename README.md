@@ -16,7 +16,7 @@
 </p>
 
 DeckHand turns your PS5 pad into everything you need to use a PC from across the room: a mouse, a keyboard
-and a full-screen launcher. It waits quietly in the tray, and wakes up when the pad connects.
+and a full-screen launcher. It waits quietly in the background, and wakes up when the pad connects.
 
 - **Point like you're at a desk.** Use the stick, the touchpad, or tilt the pad and aim.
 - **Press PS for everything else.** Open windows, apps, volume, films you haven't finished, and sleep.
@@ -90,6 +90,16 @@ And when you need words, press **Triangle**.
 ## Questions
 
 <details>
+<summary><b>I can't find DeckHand in Start or on the taskbar</b></summary>
+<br>
+
+The installer adds it to Start, so search for it there. **DeckHand.exe** on its own doesn't. While it runs it has a
+taskbar button that opens the deck, and an icon by the clock, which Windows may hide behind the **^** arrow. You
+can turn the button off under **Settings**.
+
+</details>
+
+<details>
 <summary><b>The pointer is too fast, or too slow</b></summary>
 <br>
 
@@ -117,11 +127,14 @@ set of controls for that app. It remembers.
 </details>
 
 <details>
-<summary><b>The pad works everywhere except one window</b></summary>
+<summary><b>The pad does nothing in Task Manager</b></summary>
 <br>
 
-Windows doesn't let apps like DeckHand control programs that run as administrator, permission prompts or
-the lock screen. Use a mouse or keyboard for those.
+Task Manager runs as administrator, and Windows keeps ordinary apps from controlling the ones that do. Press
+**PS**, go to **Settings**, and turn on **Control administrator apps**. Windows asks for permission, so have a
+mouse or keyboard at hand. It stays on until DeckHand closes.
+
+Permission prompts and the lock screen always need a mouse or keyboard.
 
 </details>
 
@@ -162,6 +175,8 @@ cargo build --release          # target\release\deckhand.exe
 | `src/gamepad.rs` | Game support |
 | `src/config.rs` | Settings, default buttons, and which set an app gets |
 | `src/host.rs` | The pad's thread, the watcher for the app in front, the overlay windows |
+| `src/rights.rs` | Running as administrator, and back |
+| `src/taskbar.rs` | The taskbar button |
 | `src/shell.rs`, `src/media.rs` | Windows, apps, icons and power; volume, music and films |
 | `ui/` | The deck, keyboard and notices. Serve the folder and open `deck.html` to work on it with stand-in data |
 | `installer/` | The setup window. `--render welcome out.png` draws a screen without installing |

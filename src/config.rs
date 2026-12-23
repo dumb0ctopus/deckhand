@@ -21,6 +21,7 @@ pub struct Config {
     pub lightbar: bool,
     /// Show VLC history and the Videos folder on Home.
     pub show_films: bool,
+    pub show_on_taskbar: bool,
     /// Offer games a virtual Xbox pad.
     pub game_pad: bool,
     /// Executable name -> profile, for apps the user has set by hand.
@@ -46,6 +47,7 @@ impl Default for Config {
             trigger_feel: true,
             lightbar: true,
             show_films: true,
+            show_on_taskbar: true,
             game_pad: true,
             app_profiles: BTreeMap::new(),
             bindings: BTreeMap::new(),
