@@ -166,7 +166,7 @@ cargo build --release          # target\release\deckhand.exe
 
 <details>
 <summary><b>Where things are</b></summary>
-<br>
+<br> 
 
 | Path | What's there |
 | --- | --- |
