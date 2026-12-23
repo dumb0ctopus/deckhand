@@ -39,4 +39,7 @@ jobs:
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME dist/DeckHand-Setup.exe dist/DeckHand.exe --title "DeckHand $env:GITHUB_REF_NAME" --generate-notes --verify-tag
+        run: |
+          $notes = ".github/releases/$env:GITHUB_REF_NAME.md"
+          [array]$words = if (Test-Path $notes) { "--notes-file", $notes } else { "--generate-notes" }
+          gh release create $env:GITHUB_REF_NAME dist/DeckHand-Setup.exe dist/DeckHand.exe --title "DeckHand $env:GITHUB_REF_NAME" --verify-tag @words

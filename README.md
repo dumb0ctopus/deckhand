@@ -1,105 +1,186 @@
-<img src="icons/logo.svg" width="96" alt="">
+<p align="center">
+  <img src="docs/hero.png" width="100%" alt="DeckHand: your Windows PC, from the sofa, with a DualSense. The deck on a screen, with the pad in front of it.">
+</p>
 
-# DeckHand
+<p align="center">
+  <a href="https://github.com/dumb0ctopus/deckhand/releases/latest/download/DeckHand-Setup.exe"><img src="docs/download.png" width="300" alt="Download for Windows"></a>
+</p>
 
-Drive a Windows PC from the sofa with a DualSense. DeckHand waits in the tray, and when the pad connects
-over USB or Bluetooth it becomes a mouse, a keyboard and a full-screen launcher.
+<p align="center">
+  Free and open source, for Windows 11. Works over Bluetooth and USB.<br>
+  <a href="#get-started">Get started</a> ·
+  <a href="#the-buttons">The buttons</a> ·
+  <a href="#it-changes-with-what-youre-doing">Modes</a> ·
+  <a href="#questions">Questions</a> ·
+  <a href="#build-it-yourself">Build it</a>
+</p>
 
-## Getting it
+DeckHand turns your PS5 pad into everything you need to use a PC from across the room: a mouse, a keyboard
+and a full-screen launcher. It waits quietly in the tray, and wakes up when the pad connects.
 
-From the **Releases** page, take one of these. Neither needs admin rights.
+- **Point like you're at a desk.** Use the stick, the touchpad, or tilt the pad and aim.
+- **Press PS for everything else.** Open windows, apps, volume, films you haven't finished, and sleep.
+- **Type without getting up.** A big on-screen keyboard, made for a pad.
+- **Never switch modes yourself.** The buttons change to suit your browser, your film or your game.
 
-- **DeckHand-Setup.exe** installs it, with a Start menu entry and, if you like, starting with Windows.
-  Remove it again under Windows Settings, Apps.
-- **DeckHand.exe** is the whole app in one file. Put it anywhere and run it.
+## Get started
 
-The files aren't signed, so Windows SmartScreen may warn about them. DeckHand needs Windows 11 and
-WebView2, which Windows 11 comes with.
+1. **[Download DeckHand-Setup.exe](https://github.com/dumb0ctopus/deckhand/releases/latest/download/DeckHand-Setup.exe)** and open it. If you play games, tick **Add game support**.
+2. **Connect your pad.** Plug it in, or hold **Create** and **PS** until the light flashes, then add it under
+   Windows' Bluetooth settings.
+3. **Press PS.** That's the deck. You're driving.
 
-## The essentials
+<p align="center"><img src="docs/setup.png" width="70%" alt="The setup window, with choices to start with Windows, add a desktop shortcut and add game support"></p>
+
+> [!NOTE]
+> DeckHand isn't signed yet, so Windows may say it protected your PC. Choose **More info**, then
+> **Run anyway**.
+
+Don't want to install anything? [DeckHand.exe](https://github.com/dumb0ctopus/deckhand/releases/latest/download/DeckHand.exe) is the whole app in one file.
+
+## The buttons
+
+<p align="center"><img src="docs/buttons.png" width="100%" alt="A map of the pad's buttons. The same information is in the list below."></p>
+
+<details>
+<summary><b>The same as a list, with a few extras</b></summary>
+<br>
 
 | Button | What it does |
 | --- | --- |
-| **PS** | Opens or closes the deck: open windows, apps, PC shortcuts, films |
-| **PS, held** | Pauses DeckHand so the pad doesn't touch the PC. Hold again to resume. In a game, opens the deck |
-| **Left stick / touchpad** | Moves the pointer |
-| **Cross, R2, touchpad press or tap** | Clicks. Hold to drag |
-| **Square, two-finger tap** | Right-clicks |
-| **Right stick, two fingers** | Scrolls. Pinch to zoom |
-| **L2, held** | Aim the pointer by turning the pad |
-| **Options** | Start menu. D-pad moves, Cross opens, Triangle brings up the keyboard to search |
+| **PS** | Opens or closes the deck |
+| **PS, held** | Pauses DeckHand. Hold again to carry on. In a game, opens the deck |
+| **Left stick or touchpad** | Moves the pointer |
+| **Cross, R2, or tap the touchpad** | Clicks. Hold to drag |
+| **Square, or a two-finger tap** | Right-clicks |
+| **Circle** | Escape. Goes back in a browser |
 | **Triangle** | On-screen keyboard |
-| **L1 / R1** | Previous or next window. Browser tabs when a browser is in front |
-| **R3** | Enter |
-| **Create, tapped** | Screenshot |
-| **Create, held** | Shows a second set of shortcuts: copy, paste, undo, snap, virtual desktops, zoom, close |
+| **Right stick, or two fingers** | Scrolls. Pinch to zoom |
+| **Right stick, pressed** | Enter |
+| **L2, held** | Aims the pointer by tilting the pad |
+| **L1 and R1** | Previous and next window, or tab in a browser |
+| **D-pad** | Arrow keys |
+| **Options** | Start menu |
+| **Create** | Screenshot |
+| **Create, held** | More shortcuts: copy, paste, undo, snap, virtual desktops, zoom, close |
 
-Buttons change with the app in front, and the pad's lightbar shows which set is active:
+</details>
 
-- **Blue: Desktop and Menus.**
-- **Green: Browser.** Circle goes back.
-- **Orange: Movies and Web video.** Cross plays and pauses, left and right skip, up and down change the
-  volume. In VLC, mpv and MPC, L2 and R2 rewind and fast-forward; squeeze harder to go faster.
-- **Pink: Game.** The game gets the pad, as an Xbox pad.
+## It changes with what you're doing
 
-With the pointer over the taskbar the buttons always click, whatever is playing, so you can switch apps
-from there too.
+The light on the pad tells you which set of buttons is on.
 
-Every button can be changed under **Controls** in the deck. **Settings** has speeds, vibration, starting
-with Windows, and which set of controls an app gets.
+<p align="center"><img src="docs/modes.png" width="100%" alt="Blue for the desktop, green for browsers, orange for films and pink for games"></p>
 
-## Games
+- **Films** covers VLC, mpv and MPC, and fullscreen video in a browser. In the players, squeeze L2 or R2
+  harder to go faster.
+- **The taskbar always works.** Point at it and the buttons click, whatever is playing.
 
-For its touchpad, tilt and triggers, DeckHand switches the pad to its full mode. Over Bluetooth, many
-games can't read a pad in that mode, and it stays in it until it reconnects. So DeckHand shows games a
-virtual Xbox pad instead, which needs a free driver, [ViGEmBus](https://github.com/nefarius/ViGEmBus).
-Add it under **Settings, Games, Add game support**, or run:
+## Make it yours
 
-```powershell
-winget install ViGEm.ViGEmBus
-```
+Every button can be changed, for each set, in the deck under **Controls**. Pointer speed, vibration and the
+rest are under **Settings**.
 
-ViGEmBus is finished rather than maintained: 1.22.0 is its last version.
+<p align="center"><img src="docs/controls.png" width="100%" alt="The Controls screen: a picture of the pad beside a list of its buttons and what each one does"></p>
 
-If a game reads the DualSense itself, or through Steam Input, it may see two pads. Set that game's
-controls to **Game, own support** under Settings, and DeckHand stays out of its way.
+And when you need words, press **Triangle**.
 
-## Limits
+<p align="center"><img src="docs/keyboard.png" width="85%" alt="The on-screen keyboard"></p>
 
-- **Apps running as administrator** ignore the pad, and so do the lock screen and UAC prompts. Windows
-  blocks synthetic input there.
-- **Unknown fullscreen apps are treated as games.** If the pad stops pointing in one that isn't, hold PS,
-  then set its controls under Settings.
-- **A game may still see the pad while the deck is open over it.** Pause the game first.
+## Questions
 
-## Building
+<details>
+<summary><b>The pointer is too fast, or too slow</b></summary>
+<br>
 
-Needs Rust and the MSVC build tools.
+Press **PS**, go to **Settings** with **R1**, and change **Stick pointer speed**. The touchpad, tilting and
+scrolling have their own speeds there too.
+
+</details>
+
+<details>
+<summary><b>The pad does nothing in my game</b></summary>
+<br>
+
+Press **PS** and look under **Settings, Games**. If it says **Add game support**, choose it, and answer the
+Windows prompt with a mouse or keyboard. Start the game after the pad is connected.
+
+</details>
+
+<details>
+<summary><b>The pad stopped pointing in an app that isn't a game</b></summary>
+<br>
+
+DeckHand takes fullscreen apps it doesn't know for games. Hold **PS**, go to **Settings**, and pick another
+set of controls for that app. It remembers.
+
+</details>
+
+<details>
+<summary><b>The pad works everywhere except one window</b></summary>
+<br>
+
+Windows doesn't let apps like DeckHand control programs that run as administrator, permission prompts or
+the lock screen. Use a mouse or keyboard for those.
+
+</details>
+
+<details>
+<summary><b>My game reacts while the deck is open</b></summary>
+<br>
+
+Some games keep listening to the pad behind the deck. Pause the game first.
+
+</details>
+
+<details>
+<summary><b>How do I remove it?</b></summary>
+<br>
+
+Windows Settings, Apps, DeckHand, Uninstall. It asks whether to delete your settings as well.
+
+</details>
+
+## Build it yourself
+
+You need Rust and the MSVC build tools.
 
 ```powershell
 cargo test
-cargo build --release          # target\release\deckhand.exe, a single file
+cargo build --release          # target\release\deckhand.exe
 .\tools\build-installer.ps1    # dist\DeckHand.exe and dist\DeckHand-Setup.exe
 ```
 
-To release, set the version in `Cargo.toml` and `tauri.conf.json`, then push a tag such as `v0.1.0`.
-GitHub builds both files and puts them on the Releases page.
+<details>
+<summary><b>Where things are</b></summary>
+<br>
 
-| File | Role |
+| Path | What's there |
 | --- | --- |
-| `src/pad.rs` | DualSense reports: input, lightbar, rumble, adaptive triggers |
-| `src/engine.rs` | Turns pad state into actions. No side effects, so it is fully tested |
-| `src/gamepad.rs` | The virtual Xbox pad that games see |
-| `src/config.rs` | Settings, default buttons, and which profile an app gets |
-| `src/host.rs` | Pad thread, foreground watcher, overlay windows |
-| `src/shell.rs`, `src/media.rs` | Windows, apps, icons, power; volume, now playing, VLC history |
+| `src/pad.rs` | Talks to the pad: input, light, vibration, triggers |
+| `src/engine.rs` | Decides what each press does. No side effects, so it is well tested |
+| `src/gamepad.rs` | Game support |
+| `src/config.rs` | Settings, default buttons, and which set an app gets |
+| `src/host.rs` | The pad's thread, the watcher for the app in front, the overlay windows |
+| `src/shell.rs`, `src/media.rs` | Windows, apps, icons and power; volume, music and films |
 | `ui/` | The deck, keyboard and notices. Serve the folder and open `deck.html` to work on it with stand-in data |
 | `installer/` | The setup window. `--render welcome out.png` draws a screen without installing |
 | `icons/logo.svg` | The logo. `tools/make-icon.ps1` turns it into the icons |
 
-Settings live in `%APPDATA%\DeckHand\config.json`. For testing without hands, `DECKHAND_SCRIPT` plays a
-scripted pad (see `run_script` in `src/host.rs`) and `DECKHAND_DRY` logs input instead of sending it.
+Settings are kept in `%APPDATA%\DeckHand\config.json`. To test without a pad, `DECKHAND_SCRIPT` plays a
+scripted one (see `run_script` in `src/host.rs`) and `DECKHAND_DRY` logs input instead of sending it.
+
+</details>
+
+<details>
+<summary><b>Making a release</b></summary>
+<br>
+
+Set the version in `Cargo.toml` and `tauri.conf.json`, write `.github/releases/v1.2.3.md`, then push the tag
+`v1.2.3`. GitHub tests it, builds both files and publishes them.
+
+</details>
 
 ## Licence
 
-[MIT](LICENSE)
+[MIT](LICENSE). DeckHand isn't made or endorsed by Sony. The apps and films in the pictures are made up.

@@ -276,7 +276,8 @@ pub fn draw(rt: &ID2D1RenderTarget, gfx: &Gfx, v: &View) -> Result<Hits> {
 
     // Words.
     let width = WIDTH - COLUMN - 40.0;
-    let mut y = 78.0;
+    // A third choice needs the room above.
+    let mut y = if v.checks.len() > 2 { 56.0 } else { 78.0 };
     let (l, _, h) = gfx.layout(&v.title, Face::Display, 33.0, width)?;
     c.text(&l, COLUMN, y, SHELL);
     y += h + 8.0;

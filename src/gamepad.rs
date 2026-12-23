@@ -106,6 +106,18 @@ impl Gamepad {
         target.request_notification()?.spawn_thread(move |_, n| {
             rumble.store(u16::from_be_bytes([n.large_motor, n.small_motor]), Relaxed);
         });
+        // A new pad starts with its sticks off centre, and the driver drops a report of a pad at rest
+        // because it believes nothing changed. Any other report first makes the resting one count.
+        for _ in 0..40 {
+            match target.update(&XGamepad { thumb_lx: 1, ..Default::default() }) {
+                Err(vigem_client::Error::TargetNotReady) => std::thread::sleep(Duration::from_millis(50)),
+                r => {
+                    r?;
+                    std::thread::sleep(Duration::from_millis(50));
+                    break;
+                }
+            }
+        }
         let mut shown = None;
         loop {
             let guard = self.wanted.0.lock().unwrap();

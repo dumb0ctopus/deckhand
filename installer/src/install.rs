@@ -277,6 +277,26 @@ pub fn get_webview() {
     }
 }
 
+/// ViGEmBus, which lets DeckHand show games an Xbox pad.
+pub fn has_driver() -> bool {
+    LOCAL_MACHINE.open(r"SYSTEM\CurrentControlSet\Services\ViGEmBus").is_ok()
+}
+
+/// Windows' package manager fetches the driver from its maker and checks it. Look at has_driver to see
+/// whether it worked: the user may have said no.
+pub fn add_driver() {
+    use std::os::windows::process::CommandExt;
+    // By its full path: a bare name would also be looked for beside the setup file.
+    let Some(winget) = known(&FOLDERID_LocalAppData).map(|p| p.join(r"Microsoft\WindowsApps\winget.exe")) else {
+        return;
+    };
+    let _ = std::process::Command::new(winget)
+        .args(["install", "--id", "ViGEm.ViGEmBus", "--exact", "--source", "winget", "--silent"])
+        .args(["--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity"])
+        .creation_flags(CREATE_NO_WINDOW.0)
+        .status();
+}
+
 pub fn open_app(dir: &Path) {
     let _ = std::process::Command::new(dir.join(EXE)).current_dir(dir).spawn();
 }

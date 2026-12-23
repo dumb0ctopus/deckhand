@@ -3,7 +3,7 @@
 //!
 //!   --silent              no window; the exit code says how it went
 //!   --dir FOLDER          install somewhere else
-//!   --render SCREEN FILE  draw one screen to a PNG (welcome, working, done, failed, remove)
+//!   --render SCREEN FILE  draw one screen to a PNG (welcome, working, driver, done, failed, remove)
 
 #![windows_subsystem = "windows"]
 
@@ -53,8 +53,11 @@ struct App {
     screen: Screen,
     dir: PathBuf,
     package: Option<Arc<Package>>,
-    /// Start with Windows and the desktop shortcut; or, when removing, delete the settings too.
-    checks: [bool; 2],
+    /// Start with Windows, the desktop shortcut and game support; or, when removing, delete the
+    /// settings too.
+    checks: [bool; 3],
+    /// The driver games need was there before, so there is nothing to offer.
+    had_driver: bool,
     was_running: bool,
     work: Work,
     shown: f32,
@@ -86,6 +89,9 @@ impl App {
                     ("Start with Windows and wait for the pad".into(), self.checks[0]),
                     ("Put a shortcut on the desktop".into(), self.checks[1]),
                 ];
+                if !self.had_driver {
+                    v.checks.push(("Add game support (Windows will ask)".into(), self.checks[2]));
+                }
                 v.primary = Some(if update { "Update" } else { "Install" });
                 v.secondary = Some("Cancel");
             }
@@ -99,6 +105,12 @@ impl App {
             (Screen::Working, job) => {
                 v.title = if job == Job::Remove { "Removing" } else { "Installing" }.into();
                 v.body = self.dir.display().to_string();
+                if job != Job::Remove && self.checks[2] && self.work.lock().unwrap().0 >= COPIED {
+                    v.title = "Adding game support".into();
+                    v.body = "This is the free ViGEmBus driver, which shows games an Xbox pad. Choose Yes when Windows \
+                              asks. If you can't see the question, look for a shield on the taskbar."
+                        .into();
+                }
                 v.progress = Some(self.shown);
                 v.can_close = false;
             }
@@ -121,6 +133,9 @@ impl App {
                         .into();
                     v.primary = Some("Get WebView2");
                     v.secondary = Some("Close");
+                }
+                if self.checks[2] && !install::has_driver() {
+                    v.body += "\n\nGame support wasn't added. You can add it later in the deck, under Settings.";
                 }
             }
             (Screen::Failed(why), _) => {
@@ -243,16 +258,27 @@ fn run(
     job: Job,
     dir: &Path,
     package: Option<&Package>,
-    checks: [bool; 2],
-    progress: impl FnMut(f32),
+    checks: [bool; 3],
+    mut progress: impl FnMut(f32),
 ) -> std::result::Result<(), String> {
     match (job, package) {
         (Job::Remove, _) => install::remove(dir, checks[0], progress),
-        (_, Some(p)) => install::install(p, dir, Choices { startup: checks[0], desktop: checks[1] }, progress),
+        (_, Some(p)) => {
+            let share = if checks[2] { COPIED } else { 1.0 };
+            install::install(p, dir, Choices { startup: checks[0], desktop: checks[1] }, |f| progress(f * share))?;
+            // DeckHand works without the driver, so not getting it doesn't fail the install.
+            if checks[2] {
+                install::add_driver();
+                progress(1.0);
+            }
+            Ok(())
+        }
         _ => Err(DAMAGED.into()),
     }
 }
 
+/// How far along setup is when only the driver is left to add.
+const COPIED: f32 = 0.6;
 const DAMAGED: &str = "This download is incomplete. Get the setup file again from DeckHand's releases page.";
 
 extern "system" fn window(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -444,9 +470,9 @@ fn main() {
         Job::Install
     };
     let checks = match job {
-        Job::Install => [true, install::on_desktop()],
-        Job::Update => [install::starts_with_windows(), install::on_desktop()],
-        Job::Remove => [false, false],
+        Job::Install => [true, install::on_desktop(), false],
+        Job::Update => [install::starts_with_windows(), install::on_desktop(), false],
+        Job::Remove => [false; 3],
     };
     if silent {
         let ok = run(job, &dir, package.as_deref(), checks, |_| {}).is_ok();
@@ -461,6 +487,7 @@ fn main() {
         dir,
         package,
         checks,
+        had_driver: install::has_driver(),
         was_running: install::is_running(),
         work: Default::default(),
         shown: 0.0,
@@ -475,11 +502,13 @@ fn main() {
     });
     if let Some(name) = rendering {
         app.was_running = false;
-        app.checks = [name != "remove", false];
+        app.had_driver = false;
+        app.checks = [name != "remove", false, name == "driver"];
         app.job = if name == "remove" { Job::Remove } else { Job::Install };
         app.shown = 0.64;
+        app.work.lock().unwrap().0 = app.shown;
         app.screen = match name.as_str() {
-            "working" => Screen::Working,
+            "working" | "driver" => Screen::Working,
             "done" => Screen::Done,
             "failed" => Screen::Failed(DAMAGED.into()),
             _ => Screen::Ready,
