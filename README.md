@@ -198,4 +198,4 @@ Set the version in `Cargo.toml` and `tauri.conf.json`, write `.github/releases/v
 
 ## Licence
 
-[MIT](LICENSE).
+[MIT](LICENSE)
