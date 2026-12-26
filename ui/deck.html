@@ -12,9 +12,19 @@
       <nav id="tabs" aria-label="Screens"></nav>
       <div id="vitals"><span id="battery"></span><time id="clock"></time></div>
     </header>
-    <main id="screen"></main>
-    <footer id="hints"></footer>
-    <div id="picker" hidden></div>
+    <div id="stage">
+      <h1 id="name" aria-live="polite"></h1>
+      <div id="strip"></div>
+      <p id="about"></p>
+      <div id="hints"></div>
+    </div>
+    <main id="screen"><div class="sheet"></div></main>
+    <div id="picker" hidden>
+      <div>
+        <h2 id="picking"></h2>
+        <div class="view"><div class="sheet"></div></div>
+      </div>
+    </div>
     <script type="module" src="deck.js"></script>
   </body>
 </html>

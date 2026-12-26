@@ -3,11 +3,14 @@
 use base64::Engine as _;
 use serde::Serialize;
 use std::ffi::c_void;
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Mutex;
 use windows::core::{BOOL, HSTRING, PCWSTR, PWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Threading::*;
@@ -75,6 +78,24 @@ pub fn monitor_rect(h: HWND, work: bool) -> RECT {
         let mut i = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY), &mut i);
         if work { i.rcWork } else { i.rcMonitor }
+    }
+}
+
+/// Where a window can be seen to be, without the invisible borders that some have.
+pub fn frame(h: HWND) -> RECT {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(h, &mut r);
+        let _ = DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut c_void, 16);
+    }
+    r
+}
+
+pub fn monitor_at(x: i32, y: i32) -> RECT {
+    unsafe {
+        let mut i = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST), &mut i);
+        i.rcMonitor
     }
 }
 
@@ -152,7 +173,7 @@ pub fn windows() -> Vec<Win> {
             let app = store
                 .as_deref()
                 .and_then(display_name)
-                .unwrap_or_else(|| friendly_exe(&path));
+                .unwrap_or_else(|| app_name(&path));
             Some(Win {
                 id: h.0 as isize,
                 title: window_title(h),
@@ -198,6 +219,36 @@ fn display_name(parsing: &str) -> Option<String> {
     }
 }
 
+/// What a program calls itself, "Google Chrome" and not "chrome".
+pub fn app_name(path: &str) -> String {
+    static KNOWN: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+    let mut known = KNOWN.lock().unwrap();
+    known.entry(path.into()).or_insert_with(|| described(path).unwrap_or_else(|| friendly_exe(path))).clone()
+}
+
+fn described(path: &str) -> Option<String> {
+    unsafe {
+        let p = HSTRING::from(path);
+        let n = GetFileVersionInfoSizeW(&p, None);
+        let mut b = vec![0u8; n as usize];
+        GetFileVersionInfoW(&p, None, n, b.as_mut_ptr() as _).ok()?;
+        let ask = |key: &str| {
+            let (mut at, mut len) = (std::ptr::null_mut(), 0);
+            let ok = VerQueryValueW(b.as_ptr() as _, &HSTRING::from(key), &mut at, &mut len).as_bool();
+            // It says how long it is itself, so make sure that all of it is there.
+            let left = (b.as_ptr() as usize + b.len()).saturating_sub(at as usize) / 2;
+            (ok && len > 0).then_some((at, (len as usize).min(left)))
+        };
+        let (lang, _) = ask("\\VarFileInfo\\Translation").filter(|l| l.1 >= 2)?;
+        let lang = std::slice::from_raw_parts(lang as *const u16, 2);
+        let (text, len) = ask(&format!("\\StringFileInfo\\{:04x}{:04x}\\FileDescription", lang[0], lang[1]))?;
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(text as *const u16, len));
+        let s = s.trim_end_matches('\0').trim();
+        // Some describe themselves at length, or not in words meant for people.
+        (!s.is_empty() && s.len() <= 28 && !s.contains(".exe") && s != "Windows Explorer").then(|| s.to_string())
+    }
+}
+
 fn friendly_exe(path: &str) -> String {
     let stem = Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     match stem.to_lowercase().as_str() {
@@ -232,6 +283,12 @@ pub fn activate(h: HWND) {
             let _ = SetForegroundWindow(h);
             let _ = AttachThreadInput(us, them, false);
         }
+    }
+}
+
+pub fn minimize(h: HWND) {
+    unsafe {
+        let _ = ShowWindowAsync(h, SW_MINIMIZE);
     }
 }
 
@@ -286,9 +343,7 @@ pub fn capture(h: HWND) -> Option<String> {
         }
         let mut full = RECT::default();
         GetWindowRect(h, &mut full).ok()?;
-        // The visible frame, without the invisible resize borders.
-        let mut r = full;
-        let _ = DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut c_void, 16);
+        let r = frame(h);
         let (fw, fh) = (full.right - full.left, full.bottom - full.top);
         let (w, ht) = (r.right - r.left, r.bottom - r.top);
         if w < 40 || ht < 40 || fw > 8192 || fh > 8192 {
@@ -407,6 +462,15 @@ pub fn open(target: &str, args: Option<&str>) -> bool {
         );
         r.0 as usize > 32
     }
+}
+
+/// Searches in the browser that is in use, with whichever search engine it is set to.
+pub fn search_web(browser: &str, what: &str) -> bool {
+    // It becomes part of a command line, so nothing in it may end the quotes.
+    let what: String = what.replace('"', " ").replace(['\\', '\r', '\n', '\t'], " ");
+    let what = what.trim();
+    let firefox = browser.to_lowercase().ends_with("firefox.exe");
+    open(browser, Some(&if firefox { format!("-search \"{what}\"") } else { format!("\"? {what}\"") }))
 }
 
 pub fn launch_app(id: &str) -> bool {

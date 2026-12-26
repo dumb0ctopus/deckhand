@@ -1,16 +1,63 @@
-html { font-size: 3.7vh; }
-body { height: 100vh; padding: .4rem; transition: opacity .12s, transform .12s; }
+/* Ten columns all the way down, so up and down always go where you expect. */
+html { font-size: min(2.9vh, 1.75vw); }
+body { height: 100vh; padding: .3rem; transition: opacity .12s, transform .12s; }
 body.closed { opacity: 0; transform: translateY(.8rem); }
-#keys { height: 100%; padding: .8rem; border-radius: 1.6rem; background: var(--ink); border: .08rem solid var(--frame-2); display: grid; grid-template-rows: repeat(5, 1fr); gap: .45rem; }
-.line { display: flex; gap: .45rem; }
-.k { flex: 1 1 0; display: flex; align-items: center; justify-content: center; gap: .5rem; border-radius: .9rem; background: var(--frame); font: 600 1.55rem/1 var(--display); white-space: nowrap; transition: background .07s, color .07s, transform .07s; }
-.k.w { flex-grow: 1.7; font-size: 1.05rem; }
-.k.space { flex-grow: 4; font-size: 1.05rem; }
-.k.com { font-size: 1.15rem; }
-.k .glyph { font-size: .8rem; }
-.k.on { background: var(--frame-2); color: var(--shell); outline: .1rem solid var(--shell); }
-.k.focus { background: var(--shell); color: var(--ink); transform: scale(1.08); z-index: 1; }
+#keys { position: relative; height: 100%; padding: .75rem; border-radius: 1.7rem; background: var(--ink); display: grid; grid-template: repeat(7, minmax(0, 1fr)) / repeat(10, minmax(0, 1fr)); gap: .42rem; }
+.k { position: relative; display: flex; align-items: center; justify-content: center; gap: .55rem; min-width: 0; padding: 0 .5rem; border-radius: .95rem; background: var(--panel); font: 600 1.7rem/1 var(--display); white-space: nowrap; transition: color .07s, background-color .07s; }
+.k > * { z-index: 2; }
+.k.word { background: none; font-size: 1.35rem; }
+.k.word > span { overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
+.k.do { background: var(--key); font-size: 1.15rem; }
+.k.tool { background: none; font-size: 1.05rem; color: var(--dim); gap: .45rem; }
+.k.tool svg.line-art, .k.paste > svg { width: 1.5rem; height: 1.5rem; flex: none; }
+.k.paste { justify-content: start; padding: 0 1.1rem; background: var(--key); font-size: 1.15rem; }
+.k.paste span { color: var(--dim); font: 400 1.15rem/1.3 var(--text); overflow: hidden; text-overflow: ellipsis; }
+.k .glyph { font-size: .92rem; }
+.k.none { color: var(--key-2); }
+.k.none span { color: var(--key-2) !important; }
+.k.mic { background: var(--key); font-size: 1.2rem; }
+.k.mic svg.line-art { width: 1.55rem; height: 1.55rem; flex: none; }
+.k.mic.on { background: var(--bar); color: #fff; }
+.k.mic.on .glyph { background: #fff; color: var(--ink); }
+/* Five bars that rise with the voice, the middle one most. */
+.waves { display: flex; align-items: center; gap: .16rem; height: 1.5rem; }
+.waves i { width: .2rem; height: 100%; border-radius: .1rem; background: currentColor; transform: scaleY(calc(.16 + var(--level, 0) * var(--k))); transition: transform .08s; }
+.waves i:nth-child(1), .waves i:nth-child(5) { --k: .3; }
+.waves i:nth-child(2), .waves i:nth-child(4) { --k: .55; }
+.waves i:nth-child(3) { --k: .84; }
+.wide { align-self: center; min-width: 0; padding: 0 1rem; font-size: 1.35rem; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hint { color: var(--dim); font-size: 1.1rem; }
+/* The newest words are the ones to see, so a long sentence runs off at the start. */
+.live { display: flex; justify-content: flex-end; max-width: max-content; }
+.live.hint { justify-content: flex-start; }
+.note { display: grid; gap: .5rem; font-size: 1.12rem; white-space: normal; }
+.bar { height: .32rem; border-radius: .16rem; background: var(--key); overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: inherit; background: var(--bar); transition: width .2s; }
+.k.yes { background: var(--bar); color: #fff; }
+.k svg.line-art { flex: none; }
+.k.do svg.line-art { width: 1.4rem; height: 1.4rem; }
+.k.on { background: var(--key-2); color: var(--shell); }
+.k.focus { background: none; color: var(--ink); }
+.k.focus.mic .glyph { background: var(--ink); color: var(--shell); }
+.k.focus span { color: var(--ink); }
 .k.focus .glyph { background: var(--ink); color: var(--shell); }
 .k.hit { background: var(--bar); color: #fff; }
-.k.w.focus { transform: scale(1.04); }
-.k.space.focus { transform: none; }
+.plate { position: absolute; z-index: 0; top: 0; left: 0; border-radius: .95rem; background: var(--shell); transition: transform .07s ease-out, width .07s ease-out; }
+.k { z-index: 1; }
+/* While the right stick points at something else, Cross belongs to the pointer. */
+.point .plate { background: none; box-shadow: inset 0 0 0 .16rem var(--key-2); }
+.point .k.focus, .point .k.focus span { color: var(--shell); }
+.point .k.focus .glyph { background: var(--key-2); }
+
+/* Beside Start on a small screen there is only a slim gap: labels go under their buttons, or go. */
+@media (max-aspect-ratio: 11/10) {
+  html { font-size: min(2.9vh, 2.55vw); }
+  .k.do, .k.tool { flex-direction: column; gap: .3rem; font-size: .82rem; }
+  .k.do .glyph, .k.tool .glyph { font-size: .8rem; }
+  .k.mic { font-size: 0; }
+  .k.mic svg.line-art, .k.mic .waves, .k.mic .glyph { font-size: 1rem; }
+  .k.word { font-size: 1.15rem; }
+  .k.word:last-of-type .glyph { display: none; }
+  .note { font-size: .9rem; }
+  .wide { padding: 0 .5rem; }
+}

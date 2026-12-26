@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod dictation;
 mod engine;
 mod gamepad;
 mod host;
@@ -10,6 +11,9 @@ mod pad;
 mod rights;
 mod shell;
 mod taskbar;
+mod text;
+mod voice;
+mod words;
 
 use config::Config;
 use engine::Ui;
@@ -49,6 +53,7 @@ fn bindings(cfg: &Config) -> Value {
                 .filter(|b| **b != "ps")
                 .flat_map(|b| [b.to_string(), format!("create+{b}")])
                 .filter(|b| b != "create+create")
+                .chain(engine::SLOTS.map(|s| format!("wheel+{s}")))
                 .map(|b| (b.clone(), json!(cfg.action(p, &b))))
                 .collect();
             (p.to_string(), Value::Object(m))
@@ -159,8 +164,30 @@ fn close_window(id: isize) {
 }
 
 #[tauri::command(async)]
-fn open_app(app: AppHandle, id: String) -> Res<()> {
-    leave(&app, move || shell::launch_app(&id))
+fn open_app(app: AppHandle, id: String, name: String) -> Res<()> {
+    leave(&app, move || shell::launch_app(&id))?;
+    // Some take a while to show anything.
+    host::chip(&app, "open", &format!("Opening {name}"), 2200);
+    Ok(())
+}
+
+/// Puts a window somewhere, the way Windows' own shortcuts do.
+#[tauri::command(async)]
+fn arrange(app: AppHandle, id: isize, to: String) -> Res<()> {
+    let key = match to.as_str() {
+        "left" => 0x25,
+        "right" => 0x27,
+        "full" => 0x26,
+        "away" => {
+            shell::minimize(shell::hwnd(id));
+            return Ok(());
+        }
+        _ => return Err("unknown".into()),
+    };
+    activate(app, id)?;
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    inject::chord(&[0x5b, key]);
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -196,7 +223,13 @@ fn system(app: AppHandle, what: String) -> Res<()> {
         "desktop" => &[0x5b, 0x44],
         "quick" => &[0x5b, 0x41],
         "notifications" => &[0x5b, 0x4e],
-        "search" => &[0x5b, 0x53],
+        "search" => {
+            inject::chord(&[0x5b, 0x53]);
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            host::keyboard_for(&app);
+            return Ok(());
+        }
+        "clipboard" => &[0x5b, 0x56],
         "screenshot" => &[0x5b, 0x2c],
         _ => return Err("unknown".into()),
     };
@@ -266,10 +299,109 @@ fn type_text(text: String) {
     inject::text(&text);
 }
 
+/// Takes back the last `count` characters.
 #[tauri::command]
-fn press_keys(combo: String) -> Res<()> {
-    inject::chord(&inject::parse_combo(&combo).ok_or("unknown key")?);
+fn erase(count: usize) {
+    for _ in 0..count.min(2000) {
+        inject::chord(&[0x08]);
+    }
+}
+
+#[tauri::command]
+fn press_keys(app: AppHandle, combo: String) -> Res<()> {
+    host::chord(&app, &inject::parse_combo(&combo).ok_or("unknown key")?);
+    if combo == "enter" {
+        host::follow_enter(&app);
+    }
     Ok(())
+}
+
+/// What the keyboard should offer: what can be pasted, and what the text in front of the caret is.
+#[tauri::command(async)]
+fn typing(app: AppHandle) -> Value {
+    let (tell, told) = std::sync::mpsc::channel();
+    text::ask_caret(move |c| { let _ = tell.send(c); });
+    let caret = told.recv_timeout(std::time::Duration::from_millis(700)).ok().flatten();
+    // However the keyboard was opened, and wherever the focus went since.
+    let secret = &shared(&app).typing_password;
+    if let Some(c) = &caret {
+        secret.store(c.password, Relaxed);
+    }
+    let (private, caret) = (secret.load(Relaxed), caret.unwrap_or_default());
+    json!({
+        "clip": text::clipboard(),
+        "private": private,
+        "before": caret.before.filter(|_| !private),
+        "one_line": caret.one_line,
+    })
+}
+
+fn learns(app: &AppHandle) -> bool {
+    let sh = shared(app);
+    let on = sh.config.read().unwrap().learn_words;
+    on && !sh.typing_password.load(Relaxed)
+}
+
+#[tauri::command(async)]
+fn suggest(app: AppHandle, before: String) -> Vec<String> {
+    words::suggest(&before, learns(&app))
+}
+
+/// The last `new` characters of `before` finished one word or more.
+#[tauri::command(async)]
+fn learn(app: AppHandle, before: String, new: usize) {
+    if !learns(&app) {
+        return;
+    }
+    // A page can move on to its password box by itself, so look again before keeping anything.
+    let (tell, told) = std::sync::mpsc::channel();
+    text::ask_field(move |f| { let _ = tell.send(f); });
+    match told.recv_timeout(std::time::Duration::from_millis(700)) {
+        Ok(text::Field::Password) => {
+            shared(&app).typing_password.store(true, Relaxed);
+            // The keyboard says so too.
+            let _ = app.emit_to("osk", "nav", json!({ "key": "moved", "repeat": false }));
+        }
+        Ok(_) => words::learn(&before, new),
+        Err(_) => {}
+    }
+}
+
+#[tauri::command(async)]
+fn forget_words() {
+    words::forget();
+}
+
+/// Starts or stops listening.
+#[tauri::command(async)]
+fn talk(app: AppHandle, on: bool) {
+    voice::talk(&app, on);
+}
+
+/// What to do about something that was said.
+#[tauri::command]
+fn dictate(before: Option<String>, said: String, one_line: bool) -> dictation::Said {
+    dictation::fit(before.as_deref(), &said, one_line)
+}
+
+#[tauri::command(async)]
+fn voices(app: AppHandle) -> Value {
+    voice::choices(&app)
+}
+
+#[tauri::command(async)]
+fn get_voice(app: AppHandle, id: String) -> Res<()> {
+    voice::install(&app, &id)
+}
+
+#[tauri::command]
+fn cancel_voice() {
+    voice::cancel();
+}
+
+#[tauri::command(async)]
+fn remove_voice(id: String) -> Res<()> {
+    voice::remove(&id)
 }
 
 #[tauri::command(async)]
@@ -296,9 +428,14 @@ fn set_option(app: AppHandle, key: String, value: Value) -> Res<Value> {
 
 #[tauri::command(async)]
 fn set_binding(app: AppHandle, profile: String, button: String, action: Option<String>) -> Res<Value> {
-    let known = |b: &str| b != "ps" && pad::BUTTONS.contains(&b);
-    let base = button.strip_prefix("create+").unwrap_or(&button);
-    if !known(base)
+    let known = match button.strip_prefix("wheel+") {
+        Some(s) => engine::SLOTS.contains(&s),
+        None => {
+            let b = button.strip_prefix("create+").unwrap_or(&button);
+            b != "ps" && pad::BUTTONS.contains(&b)
+        }
+    };
+    if !known
         || !config::PROFILES.iter().any(|p| p.0 == profile)
         || action.as_ref().is_some_and(|a| !config::ACTIONS.iter().any(|x| x.0 == a))
     {
@@ -356,13 +493,18 @@ fn overlay(app: &tauri::App, label: &str, page: &str, w: f64, h: f64) -> tauri::
 
 fn main() {
     rights::start();
-    tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| host::set_ui(app, Ui::Deck)))
+    let mut builder = tauri::Builder::default();
+    // A scripted copy may run beside the real one.
+    if std::env::var_os("DECKHAND_SCRIPT").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| host::set_ui(app, Ui::Deck)));
+    }
+    builder
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(Shared::new())
         .invoke_handler(tauri::generate_handler![
             boot, windows, capture, apps, picture, films, sound, set_volume, media_command, activate, close_window,
-            open_app, play, system, set_ui, set_paused, watch_pad, add_game_support, set_admin, tick, type_text, press_keys, set_option,
+            open_app, play, system, set_ui, set_paused, watch_pad, add_game_support, set_admin, tick, type_text, erase, press_keys,
+            typing, suggest, learn, forget_words, talk, dictate, voices, get_voice, cancel_voice, remove_voice, arrange, set_option,
             set_binding, set_app_profile, set_pinned
         ])
         .setup(|app| {

@@ -13,6 +13,18 @@ pub enum Ui {
     Keyboard,
 }
 
+/// What the pointer looks like, which says what is under it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Cursor {
+    #[default]
+    Arrow,
+    Text,
+    Link,
+}
+
+/// The quick wheel's slots, clockwise from the top. In the settings file they are "wheel+n" and so on.
+pub const SLOTS: [&str; 8] = ["n", "ne", "e", "se", "s", "sw", "w", "nw"];
+
 pub trait Out {
     fn move_by(&mut self, dx: i32, dy: i32);
     fn button(&mut self, b: Mouse, down: bool);
@@ -23,8 +35,17 @@ pub trait Out {
     fn nav(&mut self, key: &'static str, repeat: bool);
     fn set_ui(&mut self, ui: Ui);
     fn toggle_pause(&mut self);
-    /// Show or hide the reminder of what Create + a button does.
-    fn layer_hint(&mut self, on: bool);
+    /// The quick wheel, with the slot the stick points at. Called again when that changes.
+    fn show_wheel(&mut self, pick: Option<usize>);
+    fn hide_wheel(&mut self);
+    /// Text was just selected: offer to copy it. False takes the offer away.
+    fn offer(&mut self, on: bool);
+    /// The left button was clicked in one place. `text` if the pointer was over text there.
+    fn clicked(&mut self, text: bool);
+    /// Whether a menu is open, for buttons that mean something else in one.
+    fn menu_open(&mut self) -> bool;
+    /// Look the selected text up on the web.
+    fn search_selection(&mut self);
     /// The pad as the game in front should see it, or None to put it at rest.
     fn game(&mut self, s: Option<&PadState>);
     /// Someone keeps pressing buttons that can't do what they seem to want.
@@ -46,6 +67,7 @@ pub struct Ctx<'a> {
     pub paused: bool,
     /// The pointer is on the taskbar or something that popped out of it.
     pub on_taskbar: bool,
+    pub cursor: Cursor,
 }
 
 const VK_ALT: u16 = 0x12;
@@ -91,11 +113,30 @@ impl Repeater {
     }
 }
 
-/// Create is a modifier while held, and has its own action when tapped alone.
-struct Layer {
+/// The quick wheel. Held open by its button, or left open by a tap. While it is held, the other
+/// buttons are shortcuts ("create+cross").
+#[derive(Default)]
+struct Wheel {
     since: f64,
+    shown: bool,
+    /// A shortcut was used, so letting go does nothing more.
     used: bool,
-    hinted: bool,
+    pick: Option<usize>,
+    /// Left open: it waits for Cross.
+    stays: bool,
+    touched: f64,
+    /// Whether each stick has been at rest since it opened. One that was already pushed is still
+    /// pointing or scrolling, not choosing.
+    rested: [bool; 2],
+}
+
+/// The left mouse button while it is down.
+#[derive(Clone, Copy)]
+struct Grab {
+    text: bool,
+    moved: f32,
+    /// The second click of a double-click.
+    second: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -144,7 +185,21 @@ pub struct Engine {
     gaming: bool,
     on_taskbar: bool,
     stuck: Stuck,
-    layer: Option<Layer>,
+    wheel: Option<Wheel>,
+    now: f64,
+    cursor: Cursor,
+    profile: String,
+    profile_at: f64,
+    /// When the d-pad last sent an arrow, and when something last opened a menu.
+    arrow_at: f64,
+    talk_at: f64,
+    menu_at: Option<f64>,
+    grab: Option<Grab>,
+    clicked_at: f64,
+    offer_until: Option<f64>,
+    /// The keyboard is open, but the right stick is choosing somewhere to click.
+    pointing: bool,
+    page: Repeater,
     ps_since: Option<f64>,
     ps_done: bool,
     alt_until: Option<f64>,
@@ -191,6 +246,32 @@ fn direction(x: f32, y: f32) -> usize {
     }
 }
 
+/// Like `direction`, but it holds on to the way it is going (`was`). Thumbs never push straight, and
+/// a slip to the side shouldn't change rows.
+fn heading(was: usize, x: f32, y: f32) -> usize {
+    let along = |d| match d { 1 => -y, 2 => y, 3 => -x, 4 => x, _ => 0.0 };
+    let best = if y.abs() >= x.abs() { if y < 0.0 { 1 } else { 2 } } else if x < 0.0 { 3 } else { 4 };
+    let (push, side) = (along(best), x.abs().min(y.abs()));
+    let holds = was != 0 && along(was) > 0.3;
+    if holds && (best == was || push < 0.75 || along(was) > push * 0.45) {
+        was
+    } else if push > 0.55 && push > side * 1.3 {
+        best
+    } else {
+        0
+    }
+}
+
+/// The wheel slot a stick points at. It leaves the slot it was on a little late, so it doesn't flicker.
+fn slot(was: Option<usize>, x: f32, y: f32) -> Option<usize> {
+    if x.hypot(y) < 0.55 {
+        return was;
+    }
+    let turn = x.atan2(-y).to_degrees().rem_euclid(360.0);
+    let off = |i: usize| (turn - i as f32 * 45.0 + 180.0).rem_euclid(360.0) - 180.0;
+    was.filter(|i| off(*i).abs() < 30.0).or(Some((turn / 45.0).round() as usize % 8))
+}
+
 /// The key a semantic player action means in the player that is in front.
 fn player_keys(exe: &str, action: &str) -> Option<&'static str> {
     let vlc = exe == "vlc.exe";
@@ -216,6 +297,12 @@ fn player_keys(exe: &str, action: &str) -> Option<&'static str> {
 impl Engine {
     pub fn step(&mut self, s: &PadState, now: f64, dt: f32, c: &Ctx, out: &mut dyn Out) {
         self.learn_bias(s);
+        (self.now, self.cursor) = (now, c.cursor);
+        if self.profile != c.profile {
+            self.profile = c.profile.into();
+            self.profile_at = now;
+            self.menu_at = None;
+        }
         let down = s.buttons | self.triggers(s, c);
         let passive = c.ui == Ui::None && (c.paused || is_game(c.profile));
         let gaming = passive && !c.paused && c.profile == "game";
@@ -225,7 +312,8 @@ impl Engine {
             self.passive = passive;
             self.gaming = gaming;
             self.consumed = down;
-            self.nav = Repeater { dir: direction(s.lx, s.ly), next: f64::MAX };
+            self.nav = Repeater { dir: heading(0, s.lx, s.ly), next: f64::MAX };
+            self.pointing = false;
         }
         self.consumed &= down;
         let eff = down & !self.consumed & !btn::PS;
@@ -250,7 +338,7 @@ impl Engine {
         if !passive {
             match c.ui {
                 Ui::Deck => self.deck(s, eff, pressed, now, dt, c, out),
-                Ui::Keyboard => self.keyboard(s, eff, pressed, now, dt, c, out),
+                Ui::Keyboard => self.keyboard(s, eff, pressed, released, now, dt, c, out),
                 Ui::None => self.act(s, pressed, released, now, dt, c, out),
             }
             self.touchpad(s, eff, now, dt, c, out);
@@ -269,9 +357,9 @@ impl Engine {
         if self.touch.dragging {
             out.button(Mouse::Left, false);
         }
-        if self.layer.take().is_some_and(|l| l.hinted) {
-            out.layer_hint(false);
-        }
+        self.grab = None;
+        self.close_wheel(out);
+        self.end_offer(out);
         if std::mem::take(&mut self.gaming) {
             out.game(None);
         }
@@ -335,8 +423,9 @@ impl Engine {
             "player" | "webvideo" if !c.on_taskbar => Some(Reminder::Player),
             _ => None,
         };
+        let air = self.held.contains(&Held::Air);
         let k = &mut self.stuck;
-        let moving = shape(s.lx, s.ly) != (0.0, 0.0) || s.touch[0].is_some();
+        let moving = air || shape(s.lx, s.ly) != (0.0, 0.0) || s.touch.iter().any(Option::is_some);
         if moving {
             if now - k.pointed_at > 1.5 {
                 k.pointed = 0.0;
@@ -352,7 +441,9 @@ impl Engine {
             return;
         };
         let aimed = k.pointed > 0.25 && now - k.pointed_at < 5.0;
-        let counts = btn::CROSS | btn::SQUARE | btn::CIRCLE | btn::TRIANGLE | btn::R2;
+        // Cross clicks right after pointing, so in a film it isn't one of them.
+        let film = what == Reminder::Player;
+        let counts = btn::SQUARE | btn::CIRCLE | btn::TRIANGLE | btn::R2 | if film { 0 } else { btn::CROSS };
         if pressed & counts != 0 && (what == Reminder::Paused || aimed) {
             k.presses += 1;
             k.last = now;
@@ -366,12 +457,18 @@ impl Engine {
 
     // --- interfaces ---------------------------------------------------------------------------
 
-    fn nav_dir(&mut self, s: &PadState, eff: u32, now: f64, delay: f64, every: f64, out: &mut dyn Out) {
-        let dir = [(btn::UP, 1), (btn::DOWN, 2), (btn::LEFT, 3), (btn::RIGHT, 4)]
-            .iter()
-            .find(|(b, _)| eff & b != 0)
-            .map_or_else(|| direction(s.lx, s.ly), |d| d.1);
-        if let Some(rep) = self.nav.fire(dir, now, delay, every) {
+    /// `rows` slows moving up and down, where one step too many lands somewhere else entirely.
+    fn nav_dir(&mut self, s: &PadState, eff: u32, now: f64, delay: f64, every: f64, rows: bool, out: &mut dyn Out) {
+        let pads = [(btn::UP, 1), (btn::DOWN, 2), (btn::LEFT, 3), (btn::RIGHT, 4)];
+        let on = |d: usize| pads.iter().any(|(b, i)| *i == d && eff & b != 0);
+        // Rolling onto a second d-pad button doesn't turn until the first is let go.
+        let dir = if on(self.nav.dir) {
+            self.nav.dir
+        } else {
+            (1..=4).find(|d| on(*d)).unwrap_or_else(|| heading(self.nav.dir, s.lx, s.ly))
+        };
+        let k = if rows && dir <= 2 { 1.9 } else { 1.0 };
+        if let Some(rep) = self.nav.fire(dir, now, delay, every * k) {
             out.nav(["", "up", "down", "left", "right"][dir], rep);
         }
     }
@@ -380,7 +477,7 @@ impl Engine {
     fn pad_click(&mut self, eff: u32, pressed: u32, now: f64, out: &mut dyn Out) {
         let i = btn::PAD.trailing_zeros() as usize;
         if pressed & btn::PAD != 0 {
-            out.button(Mouse::Left, true);
+            self.mouse(Mouse::Left, true, out);
             self.held[i] = Held::Mouse(Mouse::Left);
             self.freeze_until = now + 0.12;
         } else if eff & btn::PAD == 0 {
@@ -389,7 +486,7 @@ impl Engine {
     }
 
     fn deck(&mut self, s: &PadState, eff: u32, pressed: u32, now: f64, dt: f32, c: &Ctx, out: &mut dyn Out) {
-        self.nav_dir(s, eff, now, 0.36, 0.1, out);
+        self.nav_dir(s, eff, now, 0.38, 0.11, true, out);
         for (b, k) in [
             (btn::CROSS, "ok"),
             (btn::CIRCLE, "back"),
@@ -397,20 +494,37 @@ impl Engine {
             (btn::TRIANGLE, "more"),
             (btn::L1, "prev"),
             (btn::R1, "next"),
-            (btn::L2, "pageup"),
-            (btn::R2, "pagedown"),
             (btn::OPTIONS, "menu"),
         ] {
             if pressed & b != 0 {
                 out.nav(k, false);
             }
         }
+        let page = if eff & btn::R2 != 0 { 2 } else { usize::from(eff & btn::L2 != 0) };
+        if let Some(rep) = self.page.fire(page, now, 0.4, 0.12) {
+            out.nav(["", "pageup", "pagedown"][page], rep);
+        }
         self.pad_click(eff, pressed, now, out);
         self.stick_pointer(s.rx, s.ry, dt, c, out);
     }
 
-    fn keyboard(&mut self, s: &PadState, eff: u32, pressed: u32, now: f64, dt: f32, c: &Ctx, out: &mut dyn Out) {
-        self.nav_dir(s, eff, now, 0.26, 0.07, out);
+    fn keyboard(
+        &mut self, s: &PadState, eff: u32, pressed: u32, released: u32, now: f64, dt: f32, c: &Ctx, out: &mut dyn Out,
+    ) {
+        for i in (0..self.held.len()).filter(|i| released & (1 << i) != 0) {
+            self.release(i, out);
+        }
+        if self.run_wheel(s, eff, pressed, released, now, c, out) {
+            return;
+        }
+        self.nav_dir(s, eff, now, 0.3, 0.085, false, out);
+        if self.nav.dir != 0 && std::mem::take(&mut self.pointing) {
+            out.nav("keys", false);
+        }
+        // Once the right stick has gone to a place on screen, Cross clicks there.
+        if shape(s.rx, s.ry) != (0.0, 0.0) && !std::mem::replace(&mut self.pointing, true) {
+            out.nav("point", false);
+        }
         for (b, k) in [
             (btn::CROSS, "ok"),
             (btn::TRIANGLE, "space"),
@@ -418,70 +532,84 @@ impl Engine {
             (btn::L2, "shift"),
             (btn::L3, "caps"),
             (btn::R3, "symbols"),
+            (btn::OPTIONS, "accept"),
         ] {
-            if pressed & b != 0 {
+            if pressed & b == 0 {
+                continue;
+            }
+            if b == btn::CROSS && self.pointing {
+                self.mouse(Mouse::Left, true, out);
+                self.held[0] = Held::Mouse(Mouse::Left);
+            } else {
                 out.nav(k, false);
             }
         }
-        if pressed & (btn::CIRCLE | btn::OPTIONS) != 0 {
+        if released & btn::L2 != 0 {
+            out.nav("unshift", false);
+        }
+        // The one with a microphone on it. A tap listens until the next; holding it, only while held.
+        if pressed & btn::MUTE != 0 {
+            self.talk_at = now;
+            out.nav("talk", false);
+        }
+        if released & btn::MUTE != 0 && now - self.talk_at > 0.45 {
+            out.nav("hush", false);
+        }
+        if pressed & btn::CIRCLE != 0 {
             out.set_ui(Ui::None);
         }
-        // Real held keys, so they repeat like a keyboard's.
-        for (b, vk) in [(btn::SQUARE, 0x08u16), (btn::L1, 0x25), (btn::R1, 0x27)] {
+        // Real held keys, so they repeat like a keyboard's. With L2 held, the arrows select.
+        for (b, vk, name) in [(btn::SQUARE, 0x08u16, "erased"), (btn::L1, 0x25, "moved"), (btn::R1, 0x27, "moved")] {
+            if pressed & b == 0 {
+                continue;
+            }
             let i = b.trailing_zeros() as usize;
-            if pressed & b != 0 {
+            if vk != 0x08 && eff & btn::L2 != 0 {
+                let keys = vec![VK_SHIFT, vk];
+                out.chord(&keys);
+                self.held[i] = Held::Repeat { keys, next: now + 0.35, every: 0.045 };
+                out.nav("selected", false);
+            } else {
                 out.key(vk, true);
                 self.held[i] = Held::Key { vk, next: now + 0.35 };
-            } else if eff & b == 0 {
-                self.release(i, out);
+                out.nav(name, false);
             }
         }
         self.repeat_held(s, now, out);
         self.pad_click(eff, pressed, now, out);
-        // The right stick still points, to pick another field without closing the keyboard.
+        // The right stick points, to pick another field without closing the keyboard.
         self.stick_pointer(s.rx, s.ry, dt, c, out);
     }
 
     // --- acting on the PC ---------------------------------------------------------------------
 
     fn act(&mut self, s: &PadState, pressed: u32, released: u32, now: f64, dt: f32, c: &Ctx, out: &mut dyn Out) {
-        if pressed & btn::CREATE != 0 {
-            self.layer = Some(Layer { since: now, used: false, hinted: false });
+        for i in (0..self.held.len()).filter(|i| released & (1 << i) != 0) {
+            self.release(i, out);
         }
-        for (i, name) in BUTTONS.iter().enumerate().take(18).filter(|(i, _)| *i != CREATE) {
-            if released & (1 << i) != 0 {
-                self.release(i, out);
-            }
-            if pressed & (1 << i) != 0 {
-                if let Some(l) = &mut self.layer {
-                    l.used = true;
-                    let action = c.cfg.action(c.profile, &format!("create+{name}")).to_string();
-                    self.press(i, name, &action, now, c, out);
-                } else if !self.switcher_press(name, now, out) {
-                    // Pressing with two fingers on the touchpad right-clicks, like a laptop's.
-                    let two = *name == "pad" && s.touch.iter().flatten().count() == 2;
-                    let action = if two { "click.right" } else { c.cfg.action(c.profile, name) };
-                    self.press(i, name, action, now, c, out);
-                }
-            }
+        if self.offer_until.is_some_and(|t| now >= t) {
+            self.end_offer(out);
         }
-        if let Some(l) = &mut self.layer {
-            if !l.used && !l.hinted && now - l.since > 0.45 {
-                l.hinted = true;
-                out.layer_hint(true);
-            }
+        if self.run_wheel(s, self.prev, pressed, released, now, c, out) {
+            self.repeat_held(s, now, out);
+            return;
         }
-        if released & btn::CREATE != 0 {
-            if let Some(l) = self.layer.take() {
-                if l.hinted {
-                    out.layer_hint(false);
-                }
-                // Holding to read the hint and letting go again should do nothing.
-                if !l.used && !l.hinted {
-                    self.press(CREATE, "create", c.cfg.action(c.profile, "create"), now, c, out);
-                    self.release(CREATE, out);
-                }
+        for (i, name) in BUTTONS.iter().enumerate().take(18).filter(|(i, _)| pressed & (1 << i) != 0) {
+            if self.switcher_press(name, now, out) || self.offer_press(name, now, c, out) {
+                continue;
             }
+            // A stick that is pushed over clicks by accident.
+            let (x, y) = if *name == "l3" { (s.lx, s.ly) } else { (s.rx, s.ry) };
+            if matches!(*name, "l3" | "r3") && x.hypot(y) > 0.5 {
+                continue;
+            }
+            // Pressing with two fingers on the touchpad right-clicks, like a laptop's.
+            let two = *name == "pad" && s.touch.iter().flatten().count() == 2;
+            let action = if two { "click.right" } else { self.meant(name, c.cfg.action(c.profile, name), c, out) };
+            if matches!(*name, "up" | "down" | "left" | "right") {
+                self.arrow_at = now;
+            }
+            self.press(i, name, action, now, c, out);
         }
         self.repeat_held(s, now, out);
 
@@ -511,6 +639,181 @@ impl Engine {
         }
     }
 
+    /// What Cross and Circle should do just now. Cross clicks where you point and picks what you moved
+    /// to with the d-pad; Circle closes a menu before it goes back.
+    fn meant<'a>(&mut self, name: &str, action: &'a str, c: &Ctx, out: &mut dyn Out) -> &'a str {
+        let (now, pointed) = (self.now, self.stuck.pointed_at);
+        let in_menu = |e: &Engine, out: &mut dyn Out| e.menu_at.is_some_and(|t| now - t < 20.0) || out.menu_open();
+        match (name, action) {
+            ("cross", "key:enter") if c.profile == "menu" && pointed > self.arrow_at.max(self.profile_at) => "click.left",
+            ("cross", "click.left") if self.arrow_at > pointed && in_menu(self, out) => "key:enter",
+            // A film hides the pointer again soon after it stops, and Cross goes back to pausing.
+            ("cross", "key:space" | "player.toggle") if self.stuck.pointed > 0.1 && now - pointed < 2.5 => "click.left",
+            (_, "back") if in_menu(self, out) => "key:esc",
+            (_, "back") if c.profile == "browser" || c.exe == "explorer.exe" => "key:alt+left",
+            (_, "back") => "key:esc",
+            _ => action,
+        }
+    }
+
+    // --- the quick wheel ----------------------------------------------------------------------
+
+    /// True while the wheel has the pad to itself.
+    fn run_wheel(
+        &mut self, s: &PadState, eff: u32, pressed: u32, released: u32, now: f64, c: &Ctx, out: &mut dyn Out,
+    ) -> bool {
+        const HOLD: f64 = 0.35;
+        if self.wheel.is_none() && pressed & btn::CREATE != 0 {
+            self.end_offer(out);
+            self.wheel = Some(Wheel { since: now, touched: now, ..Default::default() });
+        } else if self.wheel.as_ref().is_some_and(|w| w.stays && pressed & (btn::CREATE | btn::CIRCLE) != 0) {
+            self.close_wheel(out);
+            self.consumed |= pressed;
+            return true;
+        }
+        let Some(w) = &mut self.wheel else { return false };
+
+        let was = w.pick;
+        for (i, (x, y)) in [(s.lx, s.ly), (s.rx, s.ry)].into_iter().enumerate() {
+            w.rested[i] |= x.hypot(y) < 0.2;
+            if w.rested[i] && x.hypot(y) >= 0.55 {
+                w.pick = slot(w.pick, x, y);
+                w.touched = now;
+            }
+        }
+        let on = |b: u32| f32::from(eff & b != 0);
+        if w.stays && pressed & (btn::UP | btn::DOWN | btn::LEFT | btn::RIGHT) != 0 {
+            let (x, y) = (on(btn::RIGHT) - on(btn::LEFT), on(btn::DOWN) - on(btn::UP));
+            if (x, y) != (0.0, 0.0) {
+                w.pick = slot(None, x, y);
+                w.touched = now;
+            }
+        }
+        let mut chosen = false;
+        if w.stays {
+            chosen = pressed & (btn::CROSS | btn::R2) != 0 && w.pick.is_some();
+            if now - w.touched > 8.0 {
+                self.close_wheel(out);
+                return true;
+            }
+        } else if released & btn::CREATE != 0 {
+            if w.used {
+                self.wheel = None;
+                return true;
+            }
+            chosen = w.pick.is_some();
+            if !chosen && now - w.since < HOLD {
+                let action = c.cfg.action(c.profile, "create");
+                if action == "wheel" && w.shown {
+                    (w.stays, w.touched) = (true, now);
+                    return true;
+                }
+                self.close_wheel(out);
+                self.press(CREATE, "create", action, now, c, out);
+                self.release(CREATE, out);
+                return true;
+            }
+            if !chosen {
+                self.close_wheel(out);
+                return true;
+            }
+        } else if pressed & btn::CIRCLE != 0 && w.pick.is_some() {
+            w.used = true;
+            w.pick = None;
+            if std::mem::take(&mut w.shown) {
+                out.hide_wheel();
+            }
+            return true;
+        } else if pressed & btn::CROSS != 0 && w.pick.is_some() {
+            chosen = true;
+        } else if pressed & !btn::CREATE != 0 {
+            w.used = true;
+            if std::mem::take(&mut w.shown) {
+                out.hide_wheel();
+            }
+            for (i, name) in BUTTONS.iter().enumerate().take(18).filter(|(i, _)| *i != CREATE && pressed & (1 << i) != 0) {
+                let action = c.cfg.action(c.profile, &format!("create+{name}"));
+                self.press(i, name, action, now, c, out);
+            }
+            return true;
+        }
+        if chosen {
+            let action = c.cfg.action(c.profile, &format!("wheel+{}", SLOTS[w.pick.unwrap_or(0)]));
+            let held = !w.stays && released & btn::CREATE == 0;
+            self.close_wheel(out);
+            if held {
+                // Chosen with Cross; letting go of Create afterwards does nothing.
+                self.wheel = Some(Wheel { since: now, used: true, ..Default::default() });
+            }
+            self.press(CREATE, "create", action, now, c, out);
+            self.release(CREATE, out);
+            return true;
+        }
+        if !w.used && (!w.shown && now - w.since > 0.16 || w.shown && was != w.pick) {
+            w.shown = true;
+            out.show_wheel(w.pick);
+        }
+        true
+    }
+
+    fn close_wheel(&mut self, out: &mut dyn Out) {
+        if self.wheel.take().is_some_and(|w| w.shown) {
+            out.hide_wheel();
+        }
+    }
+
+    // --- selected text ------------------------------------------------------------------------
+
+    fn end_offer(&mut self, out: &mut dyn Out) {
+        if self.offer_until.take().is_some() {
+            out.offer(false);
+        }
+    }
+
+    /// While the offer to copy is up, the buttons it names do that.
+    fn offer_press(&mut self, name: &str, now: f64, c: &Ctx, out: &mut dyn Out) -> bool {
+        if self.offer_until.is_none() {
+            return false;
+        }
+        self.end_offer(out);
+        let action = match name {
+            "triangle" => "key:ctrl+c",
+            "square" if c.profile == "browser" => "search",
+            "square" => "key:ctrl+x",
+            "circle" => return true,
+            _ => return false,
+        };
+        self.press(CREATE, "create", action, now, c, out);
+        self.release(CREATE, out);
+        true
+    }
+
+    /// Every mouse button goes through here, to notice text being selected and menus opening.
+    fn mouse(&mut self, b: Mouse, down: bool, out: &mut dyn Out) {
+        out.button(b, down);
+        match (b, down) {
+            (Mouse::Right, true) => self.menu_at = Some(self.now),
+            (Mouse::Left, true) => {
+                self.menu_at = None;
+                let second = self.now - self.clicked_at < 0.5 && self.clicked_at > 0.0;
+                self.grab = Some(Grab { text: self.cursor == Cursor::Text, moved: 0.0, second });
+            }
+            (Mouse::Left, false) => {
+                let Some(g) = self.grab.take() else { return };
+                let still = g.moved < 12.0;
+                self.clicked_at = if still { self.now } else { 0.0 };
+                let working = self.ui == Ui::None && matches!(self.profile.as_str(), "desktop" | "browser");
+                if working && g.text && (!still || g.second) {
+                    self.offer_until = Some(self.now + 6.0);
+                    out.offer(true);
+                } else if still && self.ui != Ui::Deck {
+                    out.clicked(g.text);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// While Alt+Tab is up, the d-pad moves through it, Cross picks and Circle cancels.
     fn switcher_press(&mut self, name: &str, now: f64, out: &mut dyn Out) -> bool {
         if self.alt_until.is_none() {
@@ -533,14 +836,28 @@ impl Engine {
     }
 
     fn press(&mut self, i: usize, name: &str, action: &str, now: f64, c: &Ctx, out: &mut dyn Out) {
-        let click = |b: Mouse, out: &mut dyn Out| {
-            out.button(b, true);
-            Held::Mouse(b)
+        let button = match action {
+            "click.left" => Some(Mouse::Left),
+            "click.right" => Some(Mouse::Right),
+            "click.middle" => Some(Mouse::Middle),
+            _ => None,
         };
+        if let Some(b) = button {
+            self.mouse(b, true, out);
+            self.held[i] = Held::Mouse(b);
+            if name == "pad" {
+                // Pressing the touchpad nudges the finger; don't let that move the pointer.
+                self.freeze_until = now + 0.12;
+            }
+            return;
+        }
+        match action {
+            "key:enter" | "key:esc" => self.menu_at = None,
+            // The clipboard's history is a list to move through, like a menu.
+            "key:win+v" => self.menu_at = Some(now),
+            _ => {}
+        }
         self.held[i] = match action {
-            "click.left" => click(Mouse::Left, out),
-            "click.right" => click(Mouse::Right, out),
-            "click.middle" => click(Mouse::Middle, out),
             "air" => Held::Air,
             "precise" => Held::Precise,
             "deck" => {
@@ -549,6 +866,25 @@ impl Engine {
             }
             "keyboard" => {
                 out.set_ui(Ui::Keyboard);
+                Held::Idle
+            }
+            "voice" => {
+                out.set_ui(Ui::Keyboard);
+                out.nav("talk", false);
+                Held::Idle
+            }
+            "address" => {
+                out.chord(&[VK_CTRL, 0x4c]);
+                out.set_ui(Ui::Keyboard);
+                Held::Idle
+            }
+            "search" => {
+                out.search_selection();
+                Held::Idle
+            }
+            "wheel" => {
+                self.wheel = Some(Wheel { since: now, touched: now, stays: true, shown: true, ..Default::default() });
+                out.show_wheel(None);
                 Held::Idle
             }
             "vol.mute" => {
@@ -603,15 +939,11 @@ impl Engine {
                 }
             }
         };
-        if matches!(self.held[i], Held::Mouse(_)) && name == "pad" {
-            // Pressing the touchpad nudges the finger; don't let that move the pointer.
-            self.freeze_until = now + 0.12;
-        }
     }
 
     fn release(&mut self, i: usize, out: &mut dyn Out) {
         match std::mem::take(&mut self.held[i]) {
-            Held::Mouse(b) => out.button(b, false),
+            Held::Mouse(b) => self.mouse(b, false, out),
             Held::Key { vk, .. } => out.key(vk, false),
             _ => {}
         }
@@ -648,6 +980,9 @@ impl Engine {
     // --- pointer ------------------------------------------------------------------------------
 
     fn push(&mut self, dx: f32, dy: f32, out: &mut dyn Out) {
+        if let Some(g) = &mut self.grab {
+            g.moved += dx.hypot(dy);
+        }
         self.acc[0] += dx;
         self.acc[1] += dy;
         let (x, y) = (self.acc[0].trunc(), self.acc[1].trunc());
@@ -692,7 +1027,16 @@ impl Engine {
         } else {
             self.boost = 0.0;
         }
-        let slow = if self.held.contains(&Held::Precise) { 0.3 } else { 1.0 };
+        let slow = if self.held.contains(&Held::Precise) {
+            0.3
+        } else if self.grab.is_some_and(|g| g.text) {
+            0.55
+        } else if c.cfg.link_brake && c.cursor == Cursor::Link && self.grab.is_none() {
+            // Links hold on to the pointer a little, unless it is only passing over them.
+            0.5 + 0.5 * ((x.hypot(y) - 0.7) / 0.25).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let k = 1250.0 * c.cfg.pointer_speed / 5.0 * (1.0 + 0.9 * self.boost) * slow * dt;
         if sx != 0.0 || sy != 0.0 {
             self.push(sx * k, sy * k, out);
@@ -739,7 +1083,7 @@ impl Engine {
             let again = now - self.touch.tapped_at < 0.22 && self.touch.tapped_at > 0.0;
             self.touch = TouchTrack { started: now, dragging: again && n == 1, ..Default::default() };
             if self.touch.dragging {
-                out.button(Mouse::Left, true);
+                self.mouse(Mouse::Left, true, out);
             }
         }
         self.touch.fingers = self.touch.fingers.max(n);
@@ -810,7 +1154,7 @@ impl Engine {
     fn touch_end(&mut self, now: f64, c: &Ctx, out: &mut dyn Out) {
         if self.touch.dragging {
             self.touch.dragging = false;
-            out.button(Mouse::Left, false);
+            self.mouse(Mouse::Left, false, out);
             return;
         }
         let tap = now - self.touch.started < 0.2
@@ -820,8 +1164,8 @@ impl Engine {
         if tap && c.cfg.tap_to_click {
             let two = self.touch.fingers == 2;
             let b = if two { Mouse::Right } else { Mouse::Left };
-            out.button(b, true);
-            out.button(b, false);
+            self.mouse(b, true, out);
+            self.mouse(b, false, out);
             if !two {
                 self.touch.tapped_at = now;
             }
@@ -847,7 +1191,7 @@ mod tests {
     use super::*;
 
     #[derive(Default)]
-    struct Log(Vec<String>, i32, i32, Option<u32>);
+    struct Log(Vec<String>, i32, i32, Option<u32>, bool);
     impl Out for Log {
         fn move_by(&mut self, dx: i32, dy: i32) {
             self.1 += dx;
@@ -874,8 +1218,25 @@ mod tests {
         fn toggle_pause(&mut self) {
             self.0.push("pause".into());
         }
-        fn layer_hint(&mut self, on: bool) {
-            self.0.push(format!("hint {on}"));
+        fn show_wheel(&mut self, pick: Option<usize>) {
+            self.0.push(format!("wheel at {}", pick.map_or("-", |i| SLOTS[i])));
+        }
+        fn hide_wheel(&mut self) {
+            self.0.push("wheel gone".into());
+        }
+        fn offer(&mut self, on: bool) {
+            self.0.push(format!("offer {on}"));
+        }
+        fn clicked(&mut self, text: bool) {
+            if text {
+                self.0.push("clicked text".into());
+            }
+        }
+        fn menu_open(&mut self) -> bool {
+            self.4
+        }
+        fn search_selection(&mut self) {
+            self.0.push("search".into());
         }
         fn game(&mut self, s: Option<&PadState>) {
             let now = s.map(|s| s.buttons);
@@ -898,6 +1259,8 @@ mod tests {
         ui: Ui,
         paused: bool,
         on_taskbar: bool,
+        cursor: Cursor,
+        exe: &'static str,
     }
     impl Rig {
         fn new(profile: &'static str) -> Rig {
@@ -910,6 +1273,8 @@ mod tests {
                 ui: Ui::None,
                 paused: false,
                 on_taskbar: false,
+                cursor: Cursor::Arrow,
+                exe: "vlc.exe",
             };
             r.run(PadState::default(), 0.02);
             r
@@ -919,11 +1284,12 @@ mod tests {
                 self.t += 0.004;
                 let c = Ctx {
                     profile: self.profile,
-                    exe: "vlc.exe",
+                    exe: self.exe,
                     cfg: &self.cfg,
                     ui: self.ui,
                     paused: self.paused,
                     on_taskbar: self.on_taskbar,
+                    cursor: self.cursor,
                 };
                 self.e.step(&s, self.t, 0.004, &c, &mut self.log);
             }
@@ -1032,7 +1398,7 @@ mod tests {
         assert!(!r.take().iter().any(|l| l.starts_with("remind")), "pausing is not trouble");
         r.run(PadState { lx: 0.8, ..Default::default() }, 0.6);
         for _ in 0..8 {
-            r.tap(btn::CROSS);
+            r.tap(btn::SQUARE);
         }
         assert_eq!(r.take().iter().filter(|l| *l == "remind Player").count(), 1);
         r.run(PadState::default(), 60.0);
@@ -1097,18 +1463,261 @@ mod tests {
         assert_eq!(r.take(), ["key 0x28 true", "key 0x28 false", "chord [d]"]);
     }
 
+    fn stick(x: f32, y: f32) -> PadState {
+        PadState { rx: x, ry: y, ..Default::default() }
+    }
+
     #[test]
-    fn create_is_a_layer_and_a_tap() {
+    fn holding_create_and_flicking_does_what_the_wheel_shows() {
         let mut r = Rig::new("desktop");
+        r.run(hold(btn::CREATE), 0.3);
+        r.run(PadState { buttons: btn::CREATE, ..stick(-1.0, 0.1) }, 0.1);
+        r.run(PadState { buttons: btn::CREATE, ..stick(0.9, 0.1) }, 0.1);
+        // The stick springs back before the button comes up.
+        r.run(hold(btn::CREATE), 0.05);
+        r.run(PadState::default(), 0.1);
+        assert_eq!(r.take(), ["wheel at -", "wheel at w", "wheel at e", "wheel gone", "chord [11, 56]"]);
+        // Quick enough, it never shows.
+        r.run(hold(btn::CREATE), 0.02);
+        r.run(PadState { buttons: btn::CREATE, ..stick(-1.0, 0.0) }, 0.05);
+        r.run(PadState::default(), 0.1);
+        assert_eq!(r.take(), ["chord [11, 43]"]);
+        // Read it and let go: nothing happens.
+        r.run(hold(btn::CREATE), 0.8);
+        r.run(PadState::default(), 0.1);
+        assert_eq!(r.take(), ["wheel at -", "wheel gone"]);
+        // Circle takes a choice back.
+        r.run(hold(btn::CREATE), 0.3);
+        r.run(PadState { buttons: btn::CREATE, ..stick(1.0, 0.0) }, 0.1);
+        r.run(hold(btn::CREATE | btn::CIRCLE), 0.1);
+        r.run(PadState::default(), 0.1);
+        assert_eq!(r.take(), ["wheel at -", "wheel at e", "wheel gone"]);
+    }
+
+    #[test]
+    fn a_tap_leaves_the_wheel_open_for_the_d_pad() {
+        let mut r = Rig::new("browser");
         r.tap(btn::CREATE);
-        assert_eq!(r.take(), ["chord [5b, 2c]"]);
+        assert_eq!(r.take(), ["wheel at -"]);
+        r.tap(btn::UP);
+        r.run(hold(btn::UP), 0.05);
+        r.run(hold(btn::UP | btn::RIGHT), 0.05);
+        r.run(PadState::default(), 0.05);
+        r.tap(btn::CROSS);
+        assert_eq!(r.take(), ["wheel at n", "wheel at ne", "wheel gone", "chord [11, 54]"], "a new tab, and no click");
+        r.tap(btn::CREATE);
+        r.tap(btn::CIRCLE);
+        assert_eq!(r.take(), ["wheel at -", "wheel gone"], "and no going back");
+        r.tap(btn::CREATE);
+        r.run(PadState::default(), 9.0);
+        assert_eq!(r.take(), ["wheel at -", "wheel gone"]);
+    }
+
+    #[test]
+    fn create_with_a_button_is_a_shortcut() {
+        let mut r = Rig::new("desktop");
         r.run(hold(btn::CREATE), 0.1);
         r.run(hold(btn::CREATE | btn::CROSS), 0.1);
         r.run(PadState::default(), 0.1);
-        assert_eq!(r.take(), ["chord [11, 43]"], "copy only: no click and no screenshot");
-        r.run(hold(btn::CREATE), 0.8);
+        assert_eq!(r.take(), ["chord [11, 43]"], "copy only: no click and no wheel");
+        // Still pointing when Create goes down: that stick isn't choosing.
+        r.run(PadState { lx: 0.9, ..Default::default() }, 0.1);
+        r.run(PadState { lx: 0.9, buttons: btn::CREATE, ..Default::default() }, 0.5);
         r.run(PadState::default(), 0.1);
-        assert_eq!(r.take(), ["hint true", "hint false"]);
+        assert_eq!(r.take(), ["wheel at -", "wheel gone"]);
+    }
+
+    #[test]
+    fn selecting_text_offers_to_copy_it() {
+        let mut r = Rig::new("desktop");
+        r.cursor = Cursor::Text;
+        let drag = |r: &mut Rig| {
+            r.run(hold(btn::CROSS), 0.05);
+            r.run(PadState { lx: 0.7, buttons: btn::CROSS, ..Default::default() }, 0.5);
+            r.run(PadState::default(), 0.1);
+        };
+        drag(&mut r);
+        assert_eq!(r.take(), ["Left true", "Left false", "offer true"]);
+        r.tap(btn::TRIANGLE);
+        assert_eq!(r.take(), ["offer false", "chord [11, 43]"]);
+        r.tap(btn::TRIANGLE);
+        assert_eq!(r.take(), ["ui Keyboard"], "and Triangle is itself again");
+        drag(&mut r);
+        r.take();
+        r.tap(btn::CIRCLE);
+        assert_eq!(r.take(), ["offer false"], "just closes the offer");
+        drag(&mut r);
+        r.take();
+        r.run(PadState::default(), 7.0);
+        assert_eq!(r.take(), ["offer false"]);
+        // Dragging a window about is not selecting.
+        r.cursor = Cursor::Arrow;
+        drag(&mut r);
+        assert_eq!(r.take(), ["Left true", "Left false"]);
+    }
+
+    #[test]
+    fn clicking_text_once_may_be_a_text_box_and_twice_selects_a_word() {
+        let mut r = Rig::new("browser");
+        r.cursor = Cursor::Text;
+        r.tap(btn::CROSS);
+        assert_eq!(r.take(), ["Left true", "Left false", "clicked text"]);
+        r.tap(btn::CROSS);
+        assert_eq!(r.take(), ["Left true", "Left false", "offer true"]);
+        r.tap(btn::SQUARE);
+        assert_eq!(r.take(), ["offer false", "search"]);
+    }
+
+    #[test]
+    fn cross_picks_what_the_d_pad_moved_to_in_a_menu() {
+        let mut r = Rig::new("desktop");
+        r.run(PadState { lx: 0.8, ..Default::default() }, 0.2);
+        r.tap(btn::SQUARE);
+        r.tap(btn::DOWN);
+        r.take();
+        r.tap(btn::CROSS);
+        assert_eq!(r.take(), ["chord [d]"]);
+        r.tap(btn::CROSS);
+        assert_eq!(r.take(), ["Left true", "Left false"], "the menu is gone");
+        r.log.4 = true;
+        r.tap(btn::DOWN);
+        r.take();
+        r.tap(btn::CROSS);
+        assert_eq!(r.take(), ["chord [d]"], "a menu Windows says is open");
+        r.run(PadState { lx: 0.8, ..Default::default() }, 0.2);
+        r.tap(btn::CROSS);
+        assert_eq!(r.take(), ["Left true", "Left false"], "pointing at it wins again");
+        // In Start it is the other way round: Cross is Enter unless something was pointed at.
+        r.log.4 = false;
+        r.profile = "menu";
+        r.tap(btn::CROSS);
+        r.run(PadState { lx: 0.8, ..Default::default() }, 0.2);
+        r.tap(btn::CROSS);
+        assert_eq!(r.take(), ["chord [d]", "Left true", "Left false"]);
+    }
+
+    #[test]
+    fn circle_closes_a_menu_before_it_goes_back() {
+        let mut r = Rig::new("browser");
+        r.tap(btn::SQUARE);
+        r.take();
+        r.tap(btn::CIRCLE);
+        r.tap(btn::CIRCLE);
+        assert_eq!(r.take(), ["chord [1b]", "chord [12, 25]"]);
+        r.profile = "desktop";
+        r.exe = "explorer.exe";
+        r.tap(btn::CIRCLE);
+        r.exe = "notepad.exe";
+        r.tap(btn::CIRCLE);
+        assert_eq!(r.take(), ["chord [12, 25]", "chord [1b]"]);
+    }
+
+    #[test]
+    fn cross_clicks_in_a_film_right_after_pointing() {
+        for (profile, pause) in [("webvideo", "key 0x20 true"), ("player", "chord [20]")] {
+            let mut r = Rig::new(profile);
+            r.run(PadState { lx: 0.8, ..Default::default() }, 0.4);
+            r.tap(btn::CROSS);
+            assert_eq!(r.take(), ["Left true", "Left false"], "Skip intro");
+            r.run(PadState::default(), 3.0);
+            r.run(hold(btn::CROSS), 0.05);
+            assert_eq!(r.take(), [pause]);
+        }
+    }
+
+    #[test]
+    fn a_slip_to_the_side_does_not_change_rows() {
+        let mut r = Rig::new("desktop");
+        r.ui = Ui::Deck;
+        r.run(PadState::default(), 0.05);
+        // Pushed right, rolling up to 45 degrees and back, then sprung home.
+        for (x, y) in [(0.9, 0.1), (0.8, -0.5), (0.7, -0.7), (0.9, -0.3), (0.4, -0.35), (0.0, -0.1)] {
+            r.run(PadState { lx: x, ly: y, ..Default::default() }, 0.05);
+        }
+        assert_eq!(r.take(), ["nav right false"]);
+        // Pushed straight at a corner, it waits to see which way is meant.
+        r.run(PadState { lx: 0.7, ly: 0.7, ..Default::default() }, 0.1);
+        assert!(r.take().is_empty());
+        r.run(PadState { lx: 0.3, ly: 0.9, ..Default::default() }, 0.1);
+        // A real turn still counts, without going back to the middle.
+        r.run(PadState { lx: 0.95, ly: 0.1, ..Default::default() }, 0.1);
+        assert_eq!(r.take(), ["nav down false", "nav right false"]);
+        r.run(PadState::default(), 0.05);
+        r.run(hold(btn::RIGHT), 0.05);
+        r.run(hold(btn::RIGHT | btn::UP), 0.05);
+        r.run(hold(btn::RIGHT), 0.05);
+        assert_eq!(r.take(), ["nav right false"], "nor does a thumb rolling over the d-pad");
+    }
+
+    #[test]
+    fn holding_down_moves_through_rows_slower_than_along_them() {
+        let steps = |b: u32| {
+            let mut r = Rig::new("desktop");
+            r.ui = Ui::Deck;
+            r.run(PadState::default(), 0.05);
+            r.run(hold(b), 1.5);
+            r.take().len()
+        };
+        let (along, rows) = (steps(btn::RIGHT), steps(btn::DOWN));
+        assert!(rows >= 5 && along > rows + 3, "{along} {rows}");
+    }
+
+    #[test]
+    fn the_keyboard_clicks_where_the_right_stick_went() {
+        let mut r = Rig::new("desktop");
+        r.ui = Ui::Keyboard;
+        r.run(PadState::default(), 0.05);
+        r.tap(btn::CROSS);
+        r.run(stick(0.8, 0.0), 0.2);
+        r.tap(btn::CROSS);
+        r.tap(btn::LEFT);
+        r.tap(btn::CROSS);
+        assert_eq!(
+            r.take(),
+            ["nav ok false", "nav point false", "Left true", "Left false", "nav left false", "nav keys false", "nav ok false"]
+        );
+        r.tap(btn::L1);
+        r.run(PadState { l2: 1.0, ..Default::default() }, 0.05);
+        r.run(PadState { l2: 1.0, buttons: btn::R1, ..Default::default() }, 0.05);
+        r.run(PadState::default(), 0.05);
+        assert_eq!(
+            r.take(),
+            ["key 0x25 true", "nav moved false", "key 0x25 false", "nav shift false", "chord [10, 27]", "nav selected false", "nav unshift false"]
+        );
+    }
+
+    #[test]
+    fn mute_talks_while_the_keyboard_is_open() {
+        let mut r = Rig::new("desktop");
+        r.ui = Ui::Keyboard;
+        r.run(PadState::default(), 0.05);
+        r.tap(btn::MUTE);
+        assert_eq!(r.take(), ["nav talk false"], "a tap goes on listening");
+        r.run(PadState { buttons: btn::MUTE, ..Default::default() }, 0.8);
+        r.run(PadState::default(), 0.05);
+        assert_eq!(r.take(), ["nav talk false", "nav hush false"], "holding stops when let go");
+    }
+
+    #[test]
+    fn a_stick_that_is_pushed_over_does_not_click() {
+        let mut r = Rig::new("browser");
+        r.run(PadState { lx: 0.9, buttons: btn::L3, ..Default::default() }, 0.1);
+        r.run(PadState::default(), 0.1);
+        assert!(r.take().is_empty());
+        r.tap(btn::L3);
+        assert_eq!(r.take(), ["Middle true", "Middle false"]);
+    }
+
+    #[test]
+    fn links_slow_the_pointer_unless_it_is_rushing_past() {
+        let go = |cursor, x| {
+            let mut r = Rig::new("browser");
+            r.cursor = cursor;
+            r.run(PadState { lx: x, ..Default::default() }, 0.4);
+            r.log.1
+        };
+        assert!(go(Cursor::Link, 0.6) * 10 < go(Cursor::Arrow, 0.6) * 6);
+        assert_eq!(go(Cursor::Link, 1.0), go(Cursor::Arrow, 1.0));
     }
 
     #[test]

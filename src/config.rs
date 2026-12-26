@@ -18,6 +18,14 @@ pub struct Config {
     pub tap_to_click: bool,
     pub haptics: bool,
     pub trigger_feel: bool,
+    /// Links slow the pointer down.
+    pub link_brake: bool,
+    /// Clicking a text box opens the keyboard.
+    pub auto_keyboard: bool,
+    /// Suggest words this person has used before. They are kept on this PC only.
+    pub learn_words: bool,
+    /// Which speech model turns voice into text. None is the one that suits this PC.
+    pub voice_model: Option<String>,
     pub lightbar: bool,
     /// Show VLC history and the Videos folder on Home.
     pub show_films: bool,
@@ -30,6 +38,8 @@ pub struct Config {
     pub bindings: BTreeMap<String, BTreeMap<String, String>>,
     /// None until the user pins something; the deck then picks sensible apps itself.
     pub pinned: Option<Vec<String>>,
+    /// How often each set of controls has been introduced, so that the explaining stops.
+    pub introduced: BTreeMap<String, u32>,
 }
 
 impl Default for Config {
@@ -45,6 +55,10 @@ impl Default for Config {
             tap_to_click: true,
             haptics: true,
             trigger_feel: true,
+            link_brake: true,
+            auto_keyboard: true,
+            learn_words: true,
+            voice_model: None,
             lightbar: true,
             show_films: true,
             show_on_taskbar: true,
@@ -52,8 +66,14 @@ impl Default for Config {
             app_profiles: BTreeMap::new(),
             bindings: BTreeMap::new(),
             pinned: None,
+            introduced: BTreeMap::new(),
         }
     }
+}
+
+/// Where settings and learned words are kept.
+pub fn folder() -> PathBuf {
+    path().parent().map(PathBuf::from).unwrap_or_default()
 }
 
 fn path() -> PathBuf {
@@ -83,7 +103,8 @@ impl Config {
         std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &p)).map_err(|e| e.to_string())
     }
 
-    /// `button` is a name from `pad::BUTTONS`, or "create+<name>" for the second layer.
+    /// `button` is a name from `pad::BUTTONS`, "create+<name>" while the wheel's button is held, or
+    /// "wheel+<slot>" for a place on the wheel.
     pub fn action(&self, profile: &str, button: &str) -> &str {
         self.bindings
             .get(profile)
@@ -138,8 +159,12 @@ pub fn default_action(profile: &str, button: &str) -> &'static str {
             "r3" => "key:win+a",
             "options" => "key:alt+f4",
             "pad" => "key:win+e",
+            "mute" => "voice",
             _ => "none",
         };
+    }
+    if let Some(s) = button.strip_prefix("wheel+") {
+        return wheel_action(profile, s);
     }
     let video = matches!(profile, "webvideo" | "player");
     match (profile, button) {
@@ -160,13 +185,13 @@ pub fn default_action(profile: &str, button: &str) -> &'static str {
         ("webvideo", "cross") => "key:space",
         ("webvideo", "square") => "key:c",
         ("webvideo", "triangle") => "key:f",
-        ("browser", "circle") => "key:alt+left",
         ("browser", "l1") => "key:ctrl+shift+tab",
         ("browser", "r1") => "key:ctrl+tab",
         (_, "up") if video => "vol.up",
         (_, "down") if video => "vol.down",
         (_, "cross") => "click.left",
-        (_, "circle") => "key:esc",
+        ("webvideo" | "menu", "circle") => "key:esc",
+        (_, "circle") => "back",
         (_, "square") => "click.right",
         (_, "triangle") => "keyboard",
         (_, "up") => "key:up",
@@ -179,10 +204,45 @@ pub fn default_action(profile: &str, button: &str) -> &'static str {
         (_, "r2") => "click.left",
         (_, "l3") => "click.middle",
         (_, "r3") => "key:enter",
-        (_, "create") => "key:win+printscreen",
+        (_, "create") => "wheel",
         (_, "options") => "key:win",
         (_, "pad") => "click.left",
         (_, "mute") => "vol.mute",
+        _ => "none",
+    }
+}
+
+/// Copy and Paste keep their places wherever there is text.
+fn wheel_action(profile: &str, slot: &str) -> &'static str {
+    match (profile, slot) {
+        ("webvideo", "n") => "key:f",
+        ("webvideo", "ne") => "key:shift+.",
+        ("webvideo", "e") => "key:shift+n",
+        ("webvideo", "se") => "vol.mute",
+        ("webvideo", "s") => "key:c",
+        ("webvideo", "w") => "key:alt+left",
+        ("webvideo", "nw") => "key:shift+,",
+        ("player", "n") => "player.full",
+        ("player", "ne") => "player.faster",
+        ("player", "e") => "player.next",
+        ("player", "se") => "player.audio",
+        ("player", "s") => "player.subs",
+        ("player", "w") => "player.prev",
+        ("player", "nw") => "player.slower",
+        ("browser", "n") => "address",
+        ("browser", "ne") => "key:ctrl+t",
+        ("browser", "se") => "key:ctrl+w",
+        ("browser", "s") => "key:f5",
+        ("browser", "sw") => "key:ctrl+shift+t",
+        ("browser", "nw") => "key:ctrl+a",
+        (_, "n") => "key:ctrl+a",
+        (_, "ne") => "key:win+v",
+        (_, "e") => "key:ctrl+v",
+        (_, "se") => "key:alt+f4",
+        (_, "s") => "key:ctrl+z",
+        (_, "sw") => "key:win+printscreen",
+        (_, "w") => "key:ctrl+c",
+        (_, "nw") => "key:ctrl+x",
         _ => "none",
     }
 }
@@ -192,6 +252,9 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("none", "Nothing", "General"),
     ("deck", "Open the deck", "General"),
     ("keyboard", "On-screen keyboard", "General"),
+    ("voice", "Voice typing", "General"),
+    ("wheel", "Quick wheel", "General"),
+    ("back", "Go back", "General"),
     ("click.left", "Left click", "Pointer"),
     ("click.right", "Right click", "Pointer"),
     ("click.middle", "Middle click", "Pointer"),
@@ -234,12 +297,15 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("key:ctrl+c", "Copy", "Editing"),
     ("key:ctrl+v", "Paste", "Editing"),
     ("key:ctrl+x", "Cut", "Editing"),
+    ("key:win+v", "Clipboard history", "Editing"),
     ("key:ctrl+a", "Select all", "Editing"),
     ("key:ctrl+z", "Undo", "Editing"),
     ("key:ctrl+y", "Redo", "Editing"),
     ("key:ctrl+s", "Save", "Editing"),
     ("key:ctrl+=", "Zoom in", "Editing"),
     ("key:ctrl+-", "Zoom out", "Editing"),
+    ("address", "Search or type an address", "Browser"),
+    ("search", "Search for the selected text", "Browser"),
     ("key:alt+left", "Back", "Browser"),
     ("key:alt+right", "Forward", "Browser"),
     ("key:ctrl+tab", "Next tab", "Browser"),
@@ -251,6 +317,9 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("key:f11", "Browser fullscreen", "Browser"),
     ("key:f", "Web video fullscreen", "Browser"),
     ("key:c", "Web video captions", "Browser"),
+    ("key:shift+.", "Web video faster", "Browser"),
+    ("key:shift+,", "Web video slower", "Browser"),
+    ("key:shift+n", "Next web video", "Browser"),
     ("vol.up", "Volume up", "Sound"),
     ("vol.down", "Volume down", "Sound"),
     ("vol.mute", "Mute", "Sound"),
@@ -339,7 +408,7 @@ mod tests {
     fn every_default_is_a_listed_action_with_valid_keys() {
         for (p, _) in PROFILES {
             for b in BUTTONS {
-                for name in [b.to_string(), format!("create+{b}")] {
+                for name in [b.to_string(), format!("create+{b}")].into_iter().chain(crate::engine::SLOTS.map(|s| format!("wheel+{s}"))) {
                     let a = default_action(p, &name);
                     assert!(ACTIONS.iter().any(|x| x.0 == a), "{p}/{name}: {a} is not in ACTIONS");
                 }
