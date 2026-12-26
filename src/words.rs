@@ -51,12 +51,12 @@ pub fn forget() {
 
 // --- text -------------------------------------------------------------------------------------
 
-fn part_of_word(c: char) -> bool {
+pub fn part_of_word(c: char) -> bool {
     c.is_alphanumeric() || matches!(c, '\'' | '’' | '-' | '.' | '@' | '_')
 }
 
 /// The finished words of this sentence, last one last, and the one still being typed.
-fn split(before: &str) -> (Vec<&str>, &str) {
+pub fn split(before: &str) -> (Vec<&str>, &str) {
     let from = before.rfind(|c| !part_of_word(c)).map_or(0, |i| i + before[i..].chars().next().map_or(1, char::len_utf8));
     let (rest, typed) = before.split_at(from);
     let end = rest.trim_end();
@@ -73,7 +73,7 @@ fn starts_sentence(before: &str, typed: &str) -> bool {
 }
 
 /// Words, names and sites. Not numbers, and nothing that looks like a password or a code.
-fn worth_keeping(w: &str) -> bool {
+pub fn worth_keeping(w: &str) -> bool {
     let n = w.chars().count();
     let letters = w.chars().all(|c| c.is_alphabetic() || matches!(c, '\'' | '’' | '-' | '.' | '@' | '_'));
     let odd = w.chars().skip(1).filter(|c| c.is_uppercase()).count();
@@ -153,7 +153,7 @@ impl Memory {
 }
 
 /// A capital that isn't only the first letter: WhatsApp, NASA.
-fn is_name(w: &str) -> bool {
+pub fn is_name(w: &str) -> bool {
     w.chars().skip(1).any(char::is_uppercase)
 }
 

@@ -68,6 +68,8 @@ pub struct Ctx<'a> {
     /// The pointer is on the taskbar or something that popped out of it.
     pub on_taskbar: bool,
     pub cursor: Cursor,
+    /// The keyboard shows emojis, which come in groups.
+    pub emoji: bool,
 }
 
 const VK_ALT: u16 = 0x12;
@@ -564,7 +566,9 @@ impl Engine {
                 continue;
             }
             let i = b.trailing_zeros() as usize;
-            if vk != 0x08 && eff & btn::L2 != 0 {
+            if vk != 0x08 && c.emoji {
+                out.nav(if vk == 0x25 { "prev" } else { "next" }, false);
+            } else if vk != 0x08 && eff & btn::L2 != 0 {
                 let keys = vec![VK_SHIFT, vk];
                 out.chord(&keys);
                 self.held[i] = Held::Repeat { keys, next: now + 0.35, every: 0.045 };
@@ -702,6 +706,11 @@ impl Engine {
                 return true;
             }
             chosen = w.pick.is_some();
+            if !chosen && now - w.since < HOLD && c.ui == Ui::Keyboard {
+                self.close_wheel(out);
+                out.nav("emoji", false);
+                return true;
+            }
             if !chosen && now - w.since < HOLD {
                 let action = c.cfg.action(c.profile, "create");
                 if action == "wheel" && w.shown {
@@ -749,7 +758,9 @@ impl Engine {
             self.release(CREATE, out);
             return true;
         }
-        if !w.used && (!w.shown && now - w.since > 0.16 || w.shown && was != w.pick) {
+        // While typing, a tap is for emojis, so the wheel waits until it's clearly held.
+        let wait = if c.ui == Ui::Keyboard && w.pick.is_none() { HOLD } else { 0.16 };
+        if !w.used && (!w.shown && now - w.since > wait || w.shown && was != w.pick) {
             w.shown = true;
             out.show_wheel(w.pick);
         }
@@ -1260,6 +1271,7 @@ mod tests {
         paused: bool,
         on_taskbar: bool,
         cursor: Cursor,
+        emoji: bool,
         exe: &'static str,
     }
     impl Rig {
@@ -1274,6 +1286,7 @@ mod tests {
                 paused: false,
                 on_taskbar: false,
                 cursor: Cursor::Arrow,
+                emoji: false,
                 exe: "vlc.exe",
             };
             r.run(PadState::default(), 0.02);
@@ -1290,6 +1303,7 @@ mod tests {
                     paused: self.paused,
                     on_taskbar: self.on_taskbar,
                     cursor: self.cursor,
+                    emoji: self.emoji,
                 };
                 self.e.step(&s, self.t, 0.004, &c, &mut self.log);
             }
@@ -1684,6 +1698,27 @@ mod tests {
             r.take(),
             ["key 0x25 true", "nav moved false", "key 0x25 false", "nav shift false", "chord [10, 27]", "nav selected false", "nav unshift false"]
         );
+    }
+
+    #[test]
+    fn create_shows_emojis_and_l1_r1_turn_their_pages() {
+        let mut r = Rig::new("desktop");
+        r.ui = Ui::Keyboard;
+        r.run(PadState::default(), 0.05);
+        r.tap(btn::CREATE);
+        assert_eq!(r.take(), ["nav emoji false"], "and no glimpse of the wheel");
+        r.run(hold(btn::CREATE), 0.5);
+        r.run(PadState { buttons: btn::CREATE, ..stick(-1.0, 0.1) }, 0.1);
+        r.run(PadState::default(), 0.1);
+        assert_eq!(r.take(), ["wheel at -", "wheel at w", "wheel gone", "chord [11, 43]"], "held, it still copies");
+        r.emoji = true;
+        r.tap(btn::R1);
+        r.tap(btn::L1);
+        r.tap(btn::L2);
+        assert_eq!(r.take()[..2], ["nav next false", "nav prev false"], "not the arrow keys of what is typed in");
+        r.emoji = false;
+        r.tap(btn::R1);
+        assert!(r.take().iter().any(|l| l.starts_with("key 0x27")), "back to letters, back to moving in the text");
     }
 
     #[test]

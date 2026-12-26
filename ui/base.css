@@ -25,7 +25,8 @@ button:focus { outline: none; }
 .line-art { fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 .glyph { display: inline-grid; place-items: center; width: 1.75em; height: 1.75em; border-radius: 50%; background: var(--key-2); color: var(--shell); flex: none; }
 .glyph svg { width: 54%; height: 54%; fill: none; stroke: currentColor; stroke-width: 2.8; stroke-linecap: round; stroke-linejoin: round; }
-.glyph.word { width: auto; min-width: 1.9em; padding: 0 .6em; border-radius: .5em; font: 600 .86em/1 var(--display); height: 2em; }
+/* Bahnschrift stands high in its line. */
+.glyph.word { width: auto; min-width: 1.9em; padding: .25em .6em 0; border-radius: .5em; font: 600 .86em/1 var(--display); height: 2em; }
 /* The set of controls in use, as a picture on its own colour. */
 .mode { display: grid; place-items: center; flex: none; width: 3.2rem; height: 3.2rem; border-radius: .95rem; background: var(--bar); color: #fff; }
 .mode svg { width: 58%; height: 58%; }

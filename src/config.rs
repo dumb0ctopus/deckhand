@@ -22,10 +22,20 @@ pub struct Config {
     pub link_brake: bool,
     /// Clicking a text box opens the keyboard.
     pub auto_keyboard: bool,
+    /// Light keys while Windows is light. Otherwise the keyboard is always dark.
+    pub keyboard_match_windows: bool,
     /// Suggest words this person has used before. They are kept on this PC only.
     pub learn_words: bool,
     /// Which speech model turns voice into text. None is the one that suits this PC.
     pub voice_model: Option<String>,
+    /// "pad" or "pc". None picks the nearer one.
+    pub microphone: Option<String>,
+    /// Play the PC's sound in an earpiece that is plugged into the pad, and not from the speakers.
+    pub pad_sound: bool,
+    /// Pass the pad's microphone on to other apps, through VB-CABLE. Off, as that may be in use for something else.
+    pub pad_mic_for_apps: bool,
+    /// One of the big model's languages. None lets it work out which is spoken.
+    pub voice_language: Option<String>,
     pub lightbar: bool,
     /// Show VLC history and the Videos folder on Home.
     pub show_films: bool,
@@ -57,8 +67,13 @@ impl Default for Config {
             trigger_feel: true,
             link_brake: true,
             auto_keyboard: true,
+            keyboard_match_windows: false,
             learn_words: true,
             voice_model: None,
+            microphone: None,
+            pad_sound: true,
+            pad_mic_for_apps: false,
+            voice_language: None,
             lightbar: true,
             show_films: true,
             show_on_taskbar: true,

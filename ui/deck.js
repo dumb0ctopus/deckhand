@@ -639,6 +639,14 @@ function settings() {
     el.adjust = (d, again) => ((d > 0) === on ? edge(again) : (invoke('tick', { edge: false }), set(key, !on)));
     return el;
   };
+  // One of a few, or of many: `options` are pairs of what is kept and what is shown.
+  const pick = (key, name, about, options) => {
+    const at = Math.max(0, options.findIndex(([v]) => v === (c[key] ?? null)));
+    const go = (d) => { invoke('tick', { edge: false }); set(key, options[(at + d + options.length) % options.length][0]); };
+    const el = line(key, name, about, between(options[at][1]), () => go(1), [['left', 'Previous'], ['right', 'Next']]);
+    el.adjust = (d, again) => (!again || options.length > 6) && go(d);
+    return el;
+  };
   const group = (name, ...rows) => {
     const g = h('div', { class: 'set' }, h('h2', {}, name), h('div', {}, rows));
     g.dataset.name = name;
@@ -663,10 +671,10 @@ function settings() {
   // Without the driver, the offer to add it stands where the switch would be.
   let games;
   if (boot.status.driver === 'missing') {
-    games = line('driver', state.adding ? 'Adding game support…' : 'Add game support',
+    games = line('driver', state.adding === 'games' ? 'Adding game support…' : 'Add game support',
       state.support ?? 'Shows games an Xbox pad, using the free ViGEmBus driver. Windows will ask for permission.', null, async () => {
         if (state.adding) return;
-        state.adding = true;
+        state.adding = 'games';
         state.support = 'Say yes to the Windows prompt with a mouse or keyboard: the pad can\'t reach it.';
         redraw();
         state.support = await invoke('add_game_support').then(() => null, (why) => String(why));
@@ -710,6 +718,30 @@ function settings() {
     if (c.ready && c.mb > 0) el.alt = () => twice(el, () => invoke('remove_voice', { id: c.id }).catch((why) => { state.voiceError = { id: c.id, text: String(why) }; }).then(() => (used ? set('voice_model', null) : null)).then(loadVoices));
     return el;
   }) ?? [];
+  const called = new Intl.DisplayNames(['en'], { type: 'language' });
+  const spoken = (v?.languages ?? []).map((l) => [l, called.of(l)]).sort((a, b) => a[1].localeCompare(b[1]));
+  const languages = spoken.length ? [pick('voice_language', 'Language', c.voice_language ? 'Listens for this one only.' : 'Works out which one you are speaking. Choose one if it guesses wrong.',
+    [[null, 'Automatic'], ...spoken])] : [];
+  // The way to other apps is someone else's driver. Without it, the offer to get it stands where the switch would be.
+  const others = 'Mic for other apps';
+  const everywhere = state.cable === 'missing'
+    ? line('cable', others, state.cabling
+        ?? 'Lets calls and other apps hear you through the pad. Adds VB-CABLE by VB-Audio, which is free. They welcome donations.',
+      h('span', { class: 'value now' }, state.adding === 'cable' ? 'Adding…' : 'Not added'), async () => {
+        if (state.adding) return;
+        state.adding = 'cable';
+        state.cabling = 'Say yes to the Windows prompt with a mouse or keyboard: the pad can\'t reach it.';
+        redraw();
+        state.cabling = await invoke('add_cable').then(() => null, (why) => String(why));
+        state.adding = false;
+        await loadVoices();
+      }, state.adding ? [] : [['cross', 'Add it'], ['square', 'Their page']])
+    : state.cable === 'restart' ? line('cable', others, 'VB-CABLE has been added. Restart the PC, and it works from then on.', h('span', { class: 'value now' }, 'Restart the PC'), () => edge(), [])
+    : state.cable && toggle('pad_mic_for_apps', others, !c.pad_mic_for_apps ? 'Lets calls, voice notes and other apps hear you through the pad.'
+      : state.cable === 'speakers' ? 'Windows is playing its sound into VB-CABLE. Choose your speakers again in Windows\' sound settings.'
+        : state.cable === 'choose' ? 'Windows is using another microphone. In the app, choose CABLE Output.'
+          : 'The pad is this PC\'s microphone while it is connected. It only listens while an app does.');
+  if (everywhere && state.cable === 'missing') everywhere.alt = () => invoke('cable_page').catch(() => {});
   const quit = line('quit', 'Quit DeckHand', 'The pad stops controlling this PC.', null, (el) => twice(el, () => invoke('system', { what: 'quit' })), [['cross', 'Quit']]);
   return [
     group('Pointer', perApp,
@@ -718,13 +750,19 @@ function settings() {
       toggle('link_brake', 'Slow down over links', 'The pointer holds on to links a little, so they are easier to hit.')),
     group('Typing',
       toggle('auto_keyboard', 'Open the keyboard by itself', 'When you click in a text box. Triangle always opens it.'),
+      toggle('keyboard_match_windows', 'Keyboard matches Windows\' theme', 'It turns light when Windows is light. Off, it is always dark.'),
       toggle('learn_words', 'Suggest words I use', 'Remembers them on this PC only, and never from password boxes.'),
       line('forget', 'Forget the words I use', state.forgot ? 'Forgotten.' : 'Starts the suggestions afresh.', null, (el) => twice(el, async () => {
         await invoke('forget_words');
+        // The keyboard keeps its emojis there.
+        try { localStorage.emoji = JSON.stringify({ ...JSON.parse(localStorage.emoji ?? '{}'), recent: [] }); } catch { /* There are none. */ }
         state.forgot = true;
         redraw();
       }), [['cross', 'Forget them']])),
-    group('Voice', ...voices),
+    group('Voice', ...voices, ...languages,
+      pick('microphone', 'Microphone', MICS[c.microphone] ?? 'Hears you through the pad if an earpiece is plugged into it, or if this PC has no headset.',
+        [[null, 'Automatic'], ['pad', 'The pad'], ['pc', 'This PC']]),
+      toggle('pad_sound', 'Earpiece sound', 'Plug one into the pad and it plays this PC\'s sound. The speakers go quiet meanwhile.'), everywhere),
     group('Touchpad',
       slider('touch_speed', 'Touchpad speed', 'With one finger.'),
       toggle('tap_to_click', 'Tap to click', 'Two fingers right-click. Tap, then slide, to drag.'),
@@ -860,8 +898,9 @@ addEventListener('resize', () => { if (main.focus) { settle(); main.reveal(main.
 // Until the pad moves, the focus waits on the window to go back to as things load in.
 const redraw = () => state.tab === 'settings' && render({ keep: true });
 const redrawHome = () => state.tab === 'home' && render({ keep: state.moved });
+const MICS = { pad: 'Always hears you through the pad, or an earpiece plugged into it.', pc: 'Always hears you through this PC, even with an earpiece in the pad.' };
 async function loadVoices() {
-  state.voices = await invoke('voices');
+  [state.voices, state.cable] = await Promise.all([invoke('voices'), invoke('cable')]);
   redraw();
 }
 listen('voice', ({ payload: v }) => {

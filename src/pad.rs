@@ -57,6 +57,11 @@ pub struct PadState {
     /// None in Bluetooth simple mode, which doesn't carry it.
     pub battery: Option<u8>,
     pub charging: bool,
+    /// What its jack touches: bit 0 for headphones, bit 1 for a microphone with them. Bit 2 says that its
+    /// microphone is muted, which another program can do.
+    pub contacts: u8,
+    /// The microphone in use is that of an earpiece.
+    pub headset: bool,
 }
 
 fn axis(v: u8) -> f32 {
@@ -100,10 +105,32 @@ fn system(b: u8) -> u32 {
         .fold(0, |a, (_, bit)| a | bit)
 }
 
+/// What arrives from the pad.
+pub enum Report {
+    State(PadState),
+    Sound(crate::padmic::Packet),
+}
+
+fn crc(first: u8, r: &[u8]) -> [u8; 4] {
+    let mut h = crc32fast::Hasher::new();
+    h.update(&[first]);
+    h.update(r);
+    h.finalize().to_le_bytes()
+}
+
+/// Sound from the pad's microphone, which has the same number and length as a report about its buttons.
+fn sound(r: &[u8]) -> Option<crate::padmic::Packet> {
+    (r.len() >= 78 && is_sound(r) && crc(0xa1, &r[..74]) == r[74..78]).then(|| (r[2], r[3..74].try_into().unwrap()))
+}
+
+fn is_sound(r: &[u8]) -> bool {
+    r[0] == 0x31 && r[1] & 0x0f == 2
+}
+
 /// `bluetooth` disambiguates report 0x01, which is full on USB and simplified on Bluetooth.
 pub fn parse(r: &[u8], bluetooth: bool) -> Option<PadState> {
     let d = match (r.first()?, bluetooth) {
-        (0x31, true) if r.len() >= 78 => &r[2..],
+        (0x31, true) if r.len() >= 78 && !is_sound(r) => &r[2..],
         (0x01, false) if r.len() >= 64 => &r[1..],
         (0x01, true) if r.len() >= 10 => {
             // The upper six bits of byte 7 are a counter here, not Mute and friends.
@@ -142,6 +169,8 @@ pub fn parse(r: &[u8], bluetooth: bool) -> Option<PadState> {
         touch: [touch(32), touch(36)],
         battery: Some(if power == 2 { 100 } else { ((d[52] & 0x0f) * 10 + 5).min(100) }),
         charging: power == 1 || power == 2,
+        contacts: d[53],
+        headset: d[54] & 0x01 != 0,
     })
 }
 
@@ -216,22 +245,49 @@ pub fn encode(o: &Output, bluetooth: bool, seq: u8, first: bool) -> Vec<u8> {
         r[1..48].copy_from_slice(&c);
         return r;
     }
+    over_bluetooth(&c, seq)
+}
+
+fn over_bluetooth(c: &[u8; 47], seq: u8) -> Vec<u8> {
     let mut r = vec![0u8; 78];
     r[0] = 0x31;
     r[1] = seq << 4;
     r[2] = 0x10;
-    r[3..50].copy_from_slice(&c);
-    let mut h = crc32fast::Hasher::new();
-    h.update(&[0xa2]);
-    h.update(&r[..74]);
-    r[74..78].copy_from_slice(&h.finalize().to_le_bytes());
+    r[3..50].copy_from_slice(c);
+    let sum = crc(0xa2, &r[..74]);
+    r[74..78].copy_from_slice(&sum);
     r
 }
+
+/// Sets the pad's microphone up: an earpiece's if one with a microphone is plugged in, else its own.
+fn microphone(seq: u8) -> Vec<u8> {
+    let mut c = [0u8; 47];
+    // Only these: how loud, which one, and that it isn't muted. Measured with an earpiece: at 0x40 its hiss
+    // is nearly as loud as the voice, which is cut off at the top, and words come out as nonsense.
+    c[0] = 0x40 | 0x80;
+    c[1] = 0x02;
+    c[6] = 0x10;
+    over_bluetooth(&c, seq)
+}
+
+/// Asks for the microphone's sound, or for no more of it. The buttons keep coming either way.
+fn stream(on: bool, seq: u8) -> Vec<u8> {
+    let mut r = vec![0u8; 142];
+    r[..5].copy_from_slice(&[0x32, seq << 4, 0x91, 0x01, 0x02 | on as u8]);
+    let sum = crc(0xa2, &r[..138]);
+    r[138..142].copy_from_slice(&sum);
+    r
+}
+
+/// In `contacts`: the pad is on a cable that carries more than power.
+pub const ON_USB: u8 = 8;
 
 pub struct Pad {
     dev: hidapi::HidDevice,
     pub bluetooth: bool,
     pub serial: String,
+    /// For another handle to it.
+    pub path: std::ffi::CString,
     seq: u8,
     first: bool,
 }
@@ -262,19 +318,48 @@ impl Pad {
             dev,
             bluetooth,
             serial: info.serial_number().unwrap_or("").to_string(),
+            path: info.path().to_owned(),
             seq: 0,
             first: true,
         })
     }
 
     /// Ok(None) means nothing arrived in time; Err means the pad is gone.
-    pub fn read(&self, timeout_ms: i32) -> Result<Option<PadState>, ()> {
+    pub fn read(&self, timeout_ms: i32) -> Result<Option<Report>, ()> {
         let mut b = [0u8; 128];
         match self.dev.read_timeout(&mut b, timeout_ms) {
             Ok(0) => Ok(None),
-            Ok(n) => Ok(parse(&b[..n], self.bluetooth)),
+            Ok(n) => {
+                let r = &b[..n];
+                Ok(sound(r).filter(|_| self.bluetooth).map(Report::Sound).or_else(|| parse(r, self.bluetooth).map(Report::State)))
+            }
             Err(_) => Err(()),
         }
+    }
+
+    /// Turns up what is plugged into it. Over Bluetooth, that comes with the sound.
+    pub fn turn_up(&self) {
+        if !self.bluetooth {
+            let _ = self.dev.write(&crate::padsound::jack_on_usb());
+        }
+    }
+
+    /// Opens or closes the pad's microphone. On a cable, Windows does that. While sound goes to the pad, that
+    /// says whether the microphone is wanted.
+    pub fn listen(&mut self, on: bool) {
+        if on {
+            let seq = self.next();
+            let _ = self.dev.write(&microphone(seq));
+        }
+        if !crate::padsound::LIVE.load(std::sync::atomic::Ordering::Relaxed) {
+            let seq = self.next();
+            let _ = self.dev.write(&stream(on, seq));
+        }
+    }
+
+    fn next(&mut self) -> u8 {
+        self.seq = (self.seq + 1) & 0x0f;
+        self.seq
     }
 
     pub fn write(&mut self, o: &Output) {
@@ -339,6 +424,33 @@ mod tests {
         assert!(parse(&[], true).is_none());
         assert!(parse(&[0x31, 0, 0], true).is_none());
         assert!(parse(&[0x99; 78], false).is_none());
+    }
+
+    #[test]
+    fn sound_is_not_mistaken_for_buttons() {
+        let mut r = [0x55u8; 78];
+        r[..3].copy_from_slice(&[0x31, 0x12, 9]);
+        let sum = crc(0xa1, &r[..74]);
+        r[74..].copy_from_slice(&sum);
+        assert_eq!(sound(&r), Some((9, [0x55; 71])));
+        assert!(parse(&r, true).is_none());
+        // Damaged on the way: neither.
+        r[20] ^= 1;
+        assert!(sound(&r).is_none() && parse(&r, true).is_none());
+        r[1] = 0x11;
+        assert!(sound(&r).is_none() && parse(&r, true).is_some());
+    }
+
+    #[test]
+    fn asks_for_the_microphone() {
+        let r = stream(true, 5);
+        assert_eq!((r.len(), &r[..6]), (142, &[0x32, 0x50, 0x91, 1, 3, 0][..]));
+        assert_eq!(stream(false, 0)[4], 2);
+        assert_eq!(crc(0xa2, &r[..138]), r[138..]);
+        let m = microphone(0);
+        // It leaves the lights, the triggers and the motors as they are.
+        assert_eq!((m.len(), &m[3..5], m[9], m[10], m[12]), (78, &[0xc0, 2][..], 0x10, 0, 0));
+        assert!(m[13..74].iter().all(|b| *b == 0));
     }
 
     #[test]

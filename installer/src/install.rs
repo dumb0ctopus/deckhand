@@ -10,7 +10,7 @@ use windows::Win32::System::Com::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::*;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, PostMessageW, SW_SHOWNORMAL, WM_CLOSE};
 use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
 
 pub const VERSION: &str = env!("APP_VERSION");
@@ -108,6 +108,18 @@ pub fn is_running() -> bool {
 }
 
 fn stop_running() -> Res<()> {
+    // Asked first, so that it can put Windows' speakers and microphone back as they were.
+    unsafe {
+        if let Ok(w) = FindWindowW(w!("DeckHandTaskbar"), None) {
+            let _ = PostMessageW(Some(w), WM_CLOSE, WPARAM(0), LPARAM(0));
+            for _ in 0..60 {
+                if !is_running() {
+                    return Ok(());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
     for pid in running() {
         unsafe {
             let Ok(p) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) else { continue };

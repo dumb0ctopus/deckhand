@@ -1,13 +1,18 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cable;
 mod config;
 mod dictation;
+mod driver;
 mod engine;
 mod gamepad;
 mod host;
 mod inject;
 mod media;
 mod pad;
+mod padmic;
+mod padsound;
+mod repair;
 mod rights;
 mod shell;
 mod taskbar;
@@ -321,6 +326,9 @@ fn press_keys(app: AppHandle, combo: String) -> Res<()> {
 fn typing(app: AppHandle) -> Value {
     let (tell, told) = std::sync::mpsc::channel();
     text::ask_caret(move |c| { let _ = tell.send(c); });
+    // The focus may have gone somewhere under the keyboard.
+    let looks = app.clone();
+    text::ask_spot(move |s| host::keep_clear(&looks, s));
     let caret = told.recv_timeout(std::time::Duration::from_millis(700)).ok().flatten();
     // However the keyboard was opened, and wherever the focus went since.
     let secret = &shared(&app).typing_password;
@@ -328,10 +336,12 @@ fn typing(app: AppHandle) -> Value {
         secret.store(c.password, Relaxed);
     }
     let (private, caret) = (secret.load(Relaxed), caret.unwrap_or_default());
+    repair::looked(caret.before.as_deref().filter(|_| !private), learns(&app));
     json!({
         "clip": text::clipboard(),
         "private": private,
         "before": caret.before.filter(|_| !private),
+        "selected": caret.selected.filter(|_| !private),
         "one_line": caret.one_line,
     })
 }
@@ -355,14 +365,17 @@ fn learn(app: AppHandle, before: String, new: usize) {
     }
     // A page can move on to its password box by itself, so look again before keeping anything.
     let (tell, told) = std::sync::mpsc::channel();
-    text::ask_field(move |f| { let _ = tell.send(f); });
+    text::ask_field(None, move |f| { let _ = tell.send(f); });
     match told.recv_timeout(std::time::Duration::from_millis(700)) {
         Ok(text::Field::Password) => {
             shared(&app).typing_password.store(true, Relaxed);
             // The keyboard says so too.
             let _ = app.emit_to("osk", "nav", json!({ "key": "moved", "repeat": false }));
         }
-        Ok(_) => words::learn(&before, new),
+        Ok(_) => {
+            words::learn(&before, new);
+            repair::learn(&before, new);
+        }
         Err(_) => {}
     }
 }
@@ -370,18 +383,59 @@ fn learn(app: AppHandle, before: String, new: usize) {
 #[tauri::command(async)]
 fn forget_words() {
     words::forget();
+    repair::forget();
+}
+
+/// Whether the keyboard shows emojis, for what L1 and R1 do meanwhile.
+#[tauri::command]
+fn emoji(app: AppHandle, on: bool) {
+    shared(&app).emoji.store(on, Relaxed);
 }
 
 /// Starts or stops listening.
 #[tauri::command(async)]
 fn talk(app: AppHandle, on: bool) {
+    if on {
+        repair::warm();
+    }
     voice::talk(&app, on);
 }
 
 /// What to do about something that was said.
 #[tauri::command]
 fn dictate(before: Option<String>, said: String, one_line: bool) -> dictation::Said {
-    dictation::fit(before.as_deref(), &said, one_line)
+    let said = dictation::fit(before.as_deref(), &said, one_line);
+    if let dictation::Said::Type(what) = &said {
+        repair::said(before.as_deref(), what);
+    }
+    said
+}
+
+/// Whether VB-CABLE is here, which takes the pad's microphone to other apps.
+#[tauri::command(async)]
+fn cable(app: AppHandle) -> &'static str {
+    match cable::state() {
+        // Only then does it matter which one Windows uses.
+        "choose" if !shared(&app).config.read().unwrap().pad_mic_for_apps || !padmic::NEAR.load(Relaxed) => "ready",
+        s => s,
+    }
+}
+
+/// Adds it, and turns on what it is for.
+#[tauri::command(async)]
+fn add_cable(app: AppHandle) -> Res<()> {
+    if rights::is_admin() {
+        // Any program of the user's could put a file of its own beside the one started.
+        return Err("Turn off Control administrator apps first, then try again.".into());
+    }
+    driver::install()?;
+    save(&app, |c| c.pad_mic_for_apps = true).map(drop)
+}
+
+/// Its maker's page, to get it there or to thank them.
+#[tauri::command(async)]
+fn cable_page(app: AppHandle) -> Res<()> {
+    leave(&app, || shell::open(driver::PAGE, None))
 }
 
 #[tauri::command(async)]
@@ -504,7 +558,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             boot, windows, capture, apps, picture, films, sound, set_volume, media_command, activate, close_window,
             open_app, play, system, set_ui, set_paused, watch_pad, add_game_support, set_admin, tick, type_text, erase, press_keys,
-            typing, suggest, learn, forget_words, talk, dictate, voices, get_voice, cancel_voice, remove_voice, arrange, set_option,
+            typing, suggest, learn, forget_words, talk, dictate, emoji, cable, add_cable, cable_page, voices, get_voice, cancel_voice, remove_voice, arrange, set_option,
             set_binding, set_app_profile, set_pinned
         ])
         .setup(|app| {
@@ -543,8 +597,17 @@ fn main() {
             std::thread::spawn(move || host::watch_front(h));
             let h = app.handle().clone();
             std::thread::spawn(move || host::run_pad(h));
+            let h = app.handle().clone();
+            std::thread::spawn(move || cable::run(h));
             Ok(())
         })
-        .run(tauri::generate_context!())
-        .expect("DeckHand could not start");
+        .build(tauri::generate_context!())
+        .expect("DeckHand could not start")
+        .run(|_, e| {
+            if let tauri::RunEvent::Exit = e {
+                cable::close();
+                padmic::close();
+                padsound::close();
+            }
+        });
 }

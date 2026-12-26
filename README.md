@@ -95,13 +95,20 @@ The light on the pad tells you which set of buttons is on.
 
 ## Type, or just talk
 
-<p align="center"><img src="docs/keyboard.png" width="85%" alt="The on-screen keyboard. Above the letters are a Speak button and three suggested words."></p>
+<p align="center"><img src="docs/keyboard.png" width="85%" alt="The on-screen keyboard. Above the letters are a Speak button, three suggested words and an emoji."></p>
 
 - **Click in a text box**, or press **Triangle**, and the keyboard opens. Hold **L2** for capitals.
 - **Options** takes the first word it suggests. It learns the words you use, on your PC only and never from
   password boxes. You can turn that off, or make it forget.
+- Press **Create** for emojis, and again for letters. **L1** and **R1** turn the pages, and **L2** changes the skin
+  tone. It also suggests one when you type a word that has its own, like "pizza".
+- It's dark. If you'd rather have it light when Windows is, turn on **Keyboard matches Windows' theme** in **Settings**.
 - With the keyboard open, **Mute** starts voice typing, and stops it. Or hold it while you speak. You can also
   say "scratch that", "new line", "send it" and "stop listening".
+- Plug an earpiece into the pad and it listens through that, and plays your PC's sound in it. Without one it uses your PC's headset, or the pad itself
+  if there isn't one. You can choose under **Settings**, **Voice**.
+- Want calls, voice notes and other apps to hear you through the pad too? See
+  [below](#questions).
 
 The first time, DeckHand offers to download the voice that suits your PC. After that it works offline and nothing
 you say leaves the PC. You can pick another under **Settings**, **Voice**.
@@ -109,7 +116,7 @@ you say leaves the PC. You can pick another under **Settings**, **Voice**.
 | Voice | Good for | Download | Licence |
 | --- | --- | --- | --- |
 | [Nemotron, English](https://huggingface.co/nvidia/nemotron-speech-streaming-en-0.6b) by NVIDIA | Stronger PCs. The most accurate, and words appear as you say them | 451 MB | [NVIDIA Open Model License](https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/) |
-| [Nemotron, global](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) by NVIDIA | Stronger PCs, in 32 languages. It follows the one Windows is set to | 462 MB | [OpenMDW 1.1](https://openmdw.ai/license/1-1/) |
+| [Nemotron, global](https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b) by NVIDIA | Stronger PCs, in 32 languages. It works out which one you speak | 462 MB | [OpenMDW 1.1](https://openmdw.ai/license/1-1/) |
 | [Parakeet, small](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m) by NVIDIA | Any PC, in English | 111 MB | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
 | [Moonshine, small](https://github.com/moonshine-ai/moonshine) | Any PC, in English. Writes numbers as digits | 114 MB | MIT |
 | Windows voice typing | No download, but what you say goes to Microsoft | None | Part of Windows |
@@ -122,6 +129,24 @@ rest are under **Settings**.
 <p align="center"><img src="docs/controls.png" width="100%" alt="The Controls screen: a picture of the pad beside a list of its buttons and what each one does"></p>
 
 ## Questions
+
+<details>
+<summary><b>Can calls and other apps hear me through the pad?</b></summary>
+<br>
+
+On a USB cable they already can. Over Bluetooth, Windows doesn't know that the pad has a microphone, so it takes a
+driver. In the deck, go to **Settings**, **Voice**, **Mic for other apps**, press Cross, and say yes when Windows
+asks for permission. DeckHand does the rest, and tells you if the PC has to be restarted.
+
+From then on the pad is your PC's microphone while it is connected, and the one you had comes back afterwards. The
+pad only listens while an app does, and the light on its Mute button is on meanwhile. If an app doesn't hear you,
+choose **CABLE Output** as its microphone.
+
+The driver is **VB-CABLE**, by VB-Audio: [www.vb-cable.com](https://www.vb-cable.com). It is donationware, and all
+participations are welcome. DeckHand downloads it from them when you ask for it, and doesn't change it. It stays if
+you remove DeckHand; remove it in Windows Settings, under Apps.
+
+</details>
 
 <details>
 <summary><b>I can't find DeckHand in Start or on the taskbar</b></summary>
@@ -219,7 +244,10 @@ cargo build --release          # target\release\deckhand.exe
 | `src/host.rs` | The pad's thread, the watcher for the app in front, the overlay windows |
 | `src/text.rs` | Text boxes and the clipboard |
 | `src/words.rs` | Suggested words, and the ones it learns |
+| `src/repair.rs` | Puts right the words voice typing got wrong, going by what you type and correct |
 | `src/voice.rs`, `src/dictation.rs` | Voice typing: the models, the microphone and listening; then spoken words into typed ones |
+| `src/padmic.rs`, `src/padsound.rs` | The pad's microphone, and an earpiece plugged into it, over Bluetooth |
+| `src/cable.rs`, `src/driver.rs` | The pad's microphone in other apps, and adding VB-CABLE for it |
 | `src/rights.rs` | Running as administrator, and back |
 | `src/taskbar.rs` | The taskbar button |
 | `src/shell.rs`, `src/media.rs` | Windows, apps, icons and power; volume, music and films |
@@ -245,4 +273,5 @@ Set the version in `Cargo.toml` and `tauri.conf.json`, write `.github/releases/v
 
 [MIT](LICENSE). The voices are downloaded separately and have licences of their own, listed
 [above](#type-or-just-talk). They run on [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0) and
-[ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT).
+[ONNX Runtime](https://github.com/microsoft/onnxruntime) (MIT). Sound from the pad's microphone is unpacked by
+[opus-rs](https://github.com/restsend/opus-rs) (BSD 3-Clause).

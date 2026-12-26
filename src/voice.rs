@@ -4,7 +4,7 @@
 //! them once. A strong PC gets a model that shows the words as they are spoken; a weaker one gets a
 //! small model that goes over the last few words again and again, which comes to nearly the same.
 
-use crate::{config, dictation, host, inject};
+use crate::{cable, config, dictation, host, inject, padmic};
 use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -19,15 +19,15 @@ use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
-use windows::core::HSTRING;
+use windows::core::{GUID, HSTRING};
 use windows::Win32::Media::Audio::*;
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{HMODULE, PROPERTYKEY};
 use windows::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, FILE_SHARE_READ};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
-const RATE: usize = 16000;
+pub const RATE: usize = 16000;
 /// 20 ms.
 const FRAME: usize = RATE / 50;
 
@@ -70,7 +70,7 @@ static MODELS: [Model; 4] = [
     Model {
         id: "nemotron",
         name: "Nemotron, global",
-        about: "By NVIDIA, for 32 languages. Shows words as you say them, in the one Windows is set to. Wants a fairly strong PC.",
+        about: "By NVIDIA, for 32 languages. Shows words as you say them, in whichever you speak. Wants a fairly strong PC.",
         kind: Kind::LiveMany,
         archive: "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11",
         bytes: 475271763,
@@ -114,6 +114,9 @@ const LANGUAGES: [&str; 32] = [
     "hr-HR", "sk-SK", "zh-CN", "hu-HU", "ro-RO", "et-EE",
 ];
 
+/// Works out by itself which of them is spoken, and takes turns between them.
+const AUTO: &str = "auto";
+
 /// The model's name for a Windows language: that very one, or another country's.
 fn language(windows: &str) -> Option<&'static str> {
     let short = |l: &str| l.split('-').next().unwrap_or("").to_lowercase();
@@ -135,7 +138,7 @@ fn model(id: &str) -> Option<&'static Model> {
 }
 
 /// In the folder that uninstalling DeckHand clears.
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     if std::env::var_os("DECKHAND_CONFIG").is_some() {
         return config::folder().join("voice");
     }
@@ -197,7 +200,9 @@ pub fn choices(app: &AppHandle) -> Value {
         mb: 0,
         ready: true,
     });
-    json!({ "all": all, "chosen": chosen(app), "recommended": recommended() })
+    let chosen = chosen(app);
+    let many = model(&chosen).is_some_and(|m| m.kind == Kind::LiveMany);
+    json!({ "all": all, "chosen": chosen, "recommended": recommended(), "languages": if many { &LANGUAGES[..] } else { &[] } })
 }
 
 pub fn remove(id: &str) -> Result<(), String> {
@@ -271,10 +276,28 @@ fn fetch(m: &Model, tell: &dyn Fn(f64)) -> Result<(), String> {
     Ok(())
 }
 
-fn download(url: &str, to: &Path, bytes: u64, sha256: &str, tell: &dyn Fn(f64)) -> Result<(), String> {
+/// What Windows brings along itself, by its full path: a bare name would also be looked for beside DeckHand.exe.
+pub fn tool(name: &str) -> PathBuf {
     let mut sys = [0u16; 260];
     let n = unsafe { GetSystemDirectoryW(Some(&mut sys)) } as usize;
-    let curl = PathBuf::from(String::from_utf16_lossy(&sys[..n])).join("curl.exe");
+    PathBuf::from(String::from_utf16_lossy(&sys[..n])).join(name)
+}
+
+/// Downloads one file for another part of DeckHand.
+pub fn get(url: &str, to: &Path, bytes: u64, sha256: &str) -> Result<(), String> {
+    if BUSY.swap(true, Relaxed) {
+        return Err("A download is already going. Try again when it's done.".into());
+    }
+    CANCEL.store(false, Relaxed);
+    let r = download(url, to, bytes, sha256, &|_| {});
+    BUSY.store(false, Relaxed);
+    r
+}
+
+pub const DAMAGED: &str = "The download was damaged. Try again.";
+
+fn download(url: &str, to: &Path, bytes: u64, sha256: &str, tell: &dyn Fn(f64)) -> Result<(), String> {
+    let curl = tool("curl.exe");
     let size = || fs::metadata(to).map_or(0, |m| m.len());
     if size() > bytes {
         let _ = fs::remove_file(to);
@@ -311,7 +334,7 @@ fn download(url: &str, to: &Path, bytes: u64, sha256: &str, tell: &dyn Fn(f64)) 
     }
     if hash(to).as_deref() != Some(sha256) {
         let _ = fs::remove_file(to);
-        return Err("The download was damaged. Try again.".into());
+        return Err(DAMAGED.into());
     }
     Ok(())
 }
@@ -320,7 +343,7 @@ fn hash(p: &Path) -> Option<String> {
     hash_of(&fs::File::open(p).ok()?)
 }
 
-fn hash_of(mut f: &fs::File) -> Option<String> {
+pub fn hash_of(mut f: &fs::File) -> Option<String> {
     let mut h = Sha256::new();
     let mut b = vec![0; 1 << 20];
     loop {
@@ -455,6 +478,59 @@ impl Ear {
     }
 }
 
+/// Turns quiet speech up to what the models are used to: someone far away, or a microphone set low. They
+/// drop the first words, and then everything, when it is too quiet.
+pub struct Gain {
+    room: f32,
+    voice: f32,
+    /// In decibels. It is kept from one talk to the next, so that the first word gets it too.
+    up: f32,
+    /// Which microphone that was for, as `padmic::which` counts them.
+    mic: u8,
+}
+
+impl Gain {
+    /// How loud speech should be, and how loud the noise in the room may become.
+    const SPEECH: f32 = -22.0;
+    const NOISE: f32 = -45.0;
+
+    pub fn new() -> Gain {
+        Gain { room: f32::NAN, voice: f32::NAN, up: 0.0, mic: 0 }
+    }
+
+    fn all(&mut self, sound: &mut [f32], mic: u8) {
+        if mic != self.mic {
+            *self = Gain { mic, ..Gain::new() };
+        }
+        sound.chunks_exact_mut(FRAME).for_each(|f| self.lift(f));
+    }
+
+    /// Takes 20 ms at a time.
+    pub fn lift(&mut self, f: &mut [f32]) {
+        let db = loudness(f);
+        // A microphone that has just started, or was changed, gives nothing at all. That isn't the room.
+        if db < -100.0 {
+            return;
+        }
+        if self.room.is_nan() {
+            self.room = db.clamp(-90.0, -45.0);
+        }
+        self.room += (db - self.room) * if db < self.room { 0.3 } else { 0.002 };
+        if db > (self.room + 8.0).max(-84.0) {
+            self.voice = if self.voice.is_nan() { db } else { db.max(self.voice - 0.2) };
+        }
+        let from = self.up;
+        if !self.voice.is_nan() {
+            self.up = (Self::SPEECH - self.voice).min(Self::NOISE - self.room).clamp(0.0, 45.0);
+        }
+        let n = f.len() as f32;
+        for (i, x) in f.iter_mut().enumerate() {
+            let up = from + (self.up - from) * (i as f32 + 1.0) / n;
+            *x = (*x * 10f32.powf(up / 20.0)).clamp(-1.0, 1.0);
+        }
+    }
+}
+
 fn loudness(f: &[f32]) -> f32 {
     20.0 * ((f.iter().map(|x| x * x).sum::<f32>() / f.len().max(1) as f32).sqrt() + 1e-6).log10()
 }
@@ -487,7 +563,8 @@ enum Engine {
     Live {
         r: OnlineRecognizer,
         s: OnlineStream,
-        lang: Option<&'static str>,
+        /// Only for a model that has many.
+        lang: Option<String>,
         /// How much of its text has been passed on already. It keeps the whole talk in mind, so that a
         /// pause for thought doesn't start a new sentence.
         sent: usize,
@@ -526,8 +603,8 @@ impl Engine {
             c.rule2_min_trailing_silence = 0.8;
             c.rule3_min_utterance_length = 36000.0;
             let r = OnlineRecognizer::create(&c).ok_or_else(broken)?;
-            let lang = (m.kind == Kind::LiveMany).then(|| language(&crate::words::locale()).unwrap_or("auto"));
-            let s = Engine::stream(&r, lang);
+            let lang = (m.kind == Kind::LiveMany).then(|| AUTO.to_string());
+            let s = Engine::stream(&r, &lang);
             return Ok(Engine::Live { r, s, lang, sent: 0, fed: 0 });
         }
         let mut c = OfflineRecognizerConfig::default();
@@ -546,7 +623,7 @@ impl Engine {
         Ok(Engine::Whole { r, ear: Ear::new(), looked: Instant::now(), took: Duration::ZERO, shown: String::new() })
     }
 
-    fn stream(r: &OnlineRecognizer, lang: Option<&str>) -> OnlineStream {
+    fn stream(r: &OnlineRecognizer, lang: &Option<String>) -> OnlineStream {
         let s = r.create_stream();
         if let Some(l) = lang {
             s.set_option("language", l);
@@ -554,10 +631,11 @@ impl Engine {
         s
     }
 
-    fn begin(&mut self) {
+    fn begin(&mut self, speak: &str) {
         match self {
             Engine::Live { r, s, lang, sent, fed } => {
-                *s = Engine::stream(r, *lang);
+                *lang = lang.take().map(|_| speak.to_string());
+                *s = Engine::stream(r, lang);
                 (*sent, *fed) = (0, 0);
             }
             Engine::Whole { ear, shown, .. } => {
@@ -606,7 +684,7 @@ impl Engine {
                     h.done = Some(new.into());
                     *sent = all.len();
                     if *fed > RATE * 90 {
-                        *s = Engine::stream(r, *lang);
+                        *s = Engine::stream(r, lang);
                         (*sent, *fed) = (0, 0);
                     }
                 } else {
@@ -659,12 +737,19 @@ impl Engine {
 // --- the microphone ---------------------------------------------------------------------------
 
 /// Listens until `stop`, on a thread of its own, so that no sound is lost while a model loads.
-fn listen(stop: Arc<AtomicBool>) -> Receiver<Result<Vec<f32>, String>> {
+fn listen(stop: Arc<AtomicBool>, set: Option<String>) -> Receiver<Result<Vec<f32>, String>> {
     let (send, sound) = channel();
     std::thread::spawn(move || {
         let r = match test_sound() {
             Some(wav) => play(&wav, &stop, &send),
-            None => unsafe { record(&stop, &send) },
+            None => {
+                let pad = through_pad(set.as_deref(), padmic::EARPIECE.load(Relaxed), || unsafe { far_off() });
+                if pad && padmic::NEAR.load(Relaxed) && padmic::record(&stop, &send) {
+                    return;
+                }
+                // Someone who chose the pad doesn't expect this PC to listen in its place.
+                unsafe { record(&stop, &send, pad, set.as_deref() == Some("pad")) }
+            }
         };
         if let Err(e) = r {
             let denied = e.code() == windows::Win32::Foundation::E_ACCESSDENIED;
@@ -684,7 +769,7 @@ fn test_sound() -> Option<PathBuf> {
     std::env::var_os("DECKHAND_VOICE").map(PathBuf::from)
 }
 
-type Sound = Sender<Result<Vec<f32>, String>>;
+pub type Sound = Sender<Result<Vec<f32>, String>>;
 
 fn play(wav: &Path, stop: &AtomicBool, send: &Sound) -> windows::core::Result<()> {
     let b = fs::read(wav).unwrap_or_default();
@@ -697,11 +782,53 @@ fn play(wav: &Path, stop: &AtomicBool, send: &Sound) -> windows::core::Result<()
     Ok(())
 }
 
-unsafe fn record(stop: &AtomicBool, send: &Sound) -> windows::core::Result<()> {
+/// Whether to listen through the pad. The jack someone plugs an earpiece into says which they mean.
+/// Without one, the pad is in their hands, and nearer than a microphone in the lid of a laptop.
+fn through_pad(set: Option<&str>, earpiece: bool, far_off: impl Fn() -> bool) -> bool {
+    match set {
+        Some("pad") => true,
+        Some("pc") => false,
+        _ => earpiece || far_off(),
+    }
+}
+
+/// What sort of microphone or speaker it is.
+pub const KIND: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0x1da5d803_d492_4edd_8c23_e0c0ffee7f0e), pid: 8 };
+
+/// This PC has only the microphone that is built into it, or none.
+unsafe fn far_off() -> bool {
+    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    let kind = || -> windows::core::Result<String> {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let mic = cable::microphone(&all)?;
+        Ok(mic.OpenPropertyStore(STGM_READ)?.GetValue(&KIND)?.to_string())
+    };
+    // A row of microphones, which is what laptops have. A headset or one on the desk has another number.
+    kind().map_or(true, |k| k.to_uppercase().contains("DFF21BE5-F70F-11D0-B917-00A0C9223196"))
+}
+
+/// On a cable, Windows has the pad's microphone too.
+unsafe fn on_the_cable(all: &IMMDeviceEnumerator) -> Option<IMMDevice> {
+    const NAME: PROPERTYKEY = PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
+    let list = all.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE).ok()?;
+    (0..list.GetCount().ok()?).filter_map(|i| list.Item(i).ok()).find(|d| {
+        let name = d.OpenPropertyStore(STGM_READ).and_then(|s| s.GetValue(&NAME));
+        name.is_ok_and(|n| n.to_string().contains("DualSense"))
+    })
+}
+
+unsafe fn record(stop: &AtomicBool, send: &Sound, pad: bool, only: bool) -> windows::core::Result<()> {
     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
     let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
     // The microphone for calls: Windows takes the sound of the speakers and the room out of it.
-    let mic = all.GetDefaultAudioEndpoint(eCapture, eCommunications)?;
+    let mic = match on_the_cable(&all).filter(|_| pad) {
+        Some(m) => m,
+        None if only => {
+            let _ = send.send(Err("The pad's microphone isn't answering. Try again, or choose another in Settings, under Voice.".into()));
+            return Ok(());
+        }
+        None => cable::microphone(&all)?,
+    };
     let c: IAudioClient2 = mic.Activate(CLSCTX_ALL, None)?;
     let _ = c.SetClientProperties(&AudioClientProperties {
         cbSize: size_of::<AudioClientProperties>() as u32,
@@ -798,12 +925,13 @@ fn ready(m: &'static Model, loaded: &mut Option<(&'static str, Engine)>) -> Resu
 
 fn work(get: Receiver<Cmd>) {
     let mut loaded: Option<(&'static str, Engine)> = None;
+    let mut gain = Gain::new();
     let mut next = None;
     loop {
         // The model takes a lot of memory, so it goes when it hasn't been used for a while.
         let cmd = next.take().map_or_else(|| get.recv_timeout(Duration::from_secs(180)), Ok);
         match cmd {
-            Ok(Cmd::Start(app, m)) => next = session(&app, m, &mut loaded, &get),
+            Ok(Cmd::Start(app, m)) => next = session(&app, m, &mut loaded, &mut gain, &get),
             Ok(Cmd::Stop) => {}
             Ok(Cmd::Warm(m)) => { let _ = ready(m, &mut loaded); }
             Ok(Cmd::Drop) | Err(RecvTimeoutError::Timeout) => loaded = None,
@@ -814,20 +942,21 @@ fn work(get: Receiver<Cmd>) {
 
 /// One go at the microphone. Gives back a command that it was too busy for.
 fn session(
-    app: &AppHandle, m: &'static Model, loaded: &mut Option<(&'static str, Engine)>, get: &Receiver<Cmd>,
+    app: &AppHandle, m: &'static Model, loaded: &mut Option<(&'static str, Engine)>, gain: &mut Gain, get: &Receiver<Cmd>,
 ) -> Option<Cmd> {
     let tell = |v: Value| { let _ = app.emit("voice", v); };
     let stop = Arc::new(AtomicBool::new(false));
-    let sound = listen(stop.clone());
+    let c = host::shared(app).config.read().unwrap().clone();
+    let sound = listen(stop.clone(), c.microphone.clone());
     LISTENING.store(true, Relaxed);
     tell(json!({ "state": "listening", "level": 0 }));
     let mut later = None;
     let r = (|| -> Result<bool, String> {
         ready(m, loaded)?;
         let e = &mut loaded.as_mut().unwrap().1;
-        e.begin();
+        e.begin(c.voice_language.as_deref().and_then(language).unwrap_or(AUTO));
         let said = |text: String| {
-            let text = dictation::tidy(&text);
+            let text = crate::repair::mend(dictation::tidy(&text), c.learn_words);
             if !text.is_empty() {
                 tell(json!({ "state": "said", "text": text }));
             }
@@ -853,10 +982,12 @@ fn session(
                 behind = spare.len() > RATE / 2;
             }
             let whole = spare.len() / FRAME * FRAME;
-            let now: Vec<f32> = spare.drain(..whole).collect();
+            let mut now: Vec<f32> = spare.drain(..whole).collect();
+            gain.all(&mut now, padmic::which());
             if last_level.elapsed() > Duration::from_millis(60) && !now.is_empty() {
                 last_level = Instant::now();
-                tell(json!({ "state": "listening", "level": ((loudness(&now) + 58.0) / 40.0).clamp(0.0, 1.0) }));
+                let level = ((loudness(&now) + 58.0) / 40.0).clamp(0.0, 1.0);
+                tell(json!({ "state": "listening", "level": level, "mic": padmic::which() }));
             }
             let at = Instant::now();
             let h = e.hear(&now, behind);
@@ -883,6 +1014,8 @@ fn session(
         LISTENING.store(false, Relaxed);
         tell(json!({ "state": "ending" }));
         let whole = spare.len() / FRAME * FRAME;
+        let mic = gain.mic;
+        gain.all(&mut spare[..whole], mic);
         let h = e.hear(&spare[..whole], true);
         said([h.done.unwrap_or_default(), e.end()].join(" "));
         let sound = heard as f32 / RATE as f32;
@@ -955,6 +1088,74 @@ mod tests {
         let n = unsafe { windows::Win32::System::LibraryLoader::GetModuleFileNameW(Some(other), &mut b) } as usize;
         let at = String::from_utf16_lossy(&b[..n]);
         assert!(at.contains("deckhand-engine-"), "{at}");
+    }
+
+    /// Run by hand: what the installed voice makes of the recordings in TRY, in the languages in TRY_LANG,
+    /// this much quieter (TRY_DB) and with this much hiss (TRY_HISS). TRY_RAW leaves them that quiet.
+    #[test]
+    #[ignore]
+    fn tries_recordings() {
+        let env = |k: &str, d: &str| std::env::var(k).unwrap_or(d.into());
+        let m = model(&env("TRY_VOICE", "nemotron")).unwrap();
+        let mut e = Engine::load(m).unwrap();
+        for wav in env("TRY", "").split(';') {
+            let b = fs::read(wav).unwrap();
+            let all: Vec<f32> = b[44..].chunks_exact(2).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0).collect();
+            for db in env("TRY_DB", "0").split(',').map(|v| v.parse::<f32>().unwrap()) {
+                for l in env("TRY_LANG", "en-US").split(',') {
+                    e.begin(l);
+                    let hiss = 10f32.powf(env("TRY_HISS", "-120").parse::<f32>().unwrap() / 20.0) * 1.7;
+                    let noise = sound(&[(all.len() as f32 / RATE as f32 + 1.0, hiss)]);
+                    let mut v: Vec<f32> = noise.iter().enumerate().map(|(i, n)| all.get(i).map_or(0.0, |x| x * 10f32.powf(db / 20.0)) + n).collect();
+                    let mut gain = Gain::new();
+                    if std::env::var_os("TRY_RAW").is_none() {
+                        gain.all(&mut v, 0);
+                    }
+                    let at = Instant::now();
+                    let mut out = Vec::new();
+                    for c in v.chunks(FRAME * 2) { out.extend(e.hear(c, false).done); }
+                    out.push(e.end());
+                    println!("{:>10} {l:>5} {db:>4} dB  {:.0}%  {}", Path::new(wav).file_stem().unwrap().to_string_lossy(), at.elapsed().as_secs_f32() / v.len() as f32 * RATE as f32 * 100.0, out.join(" / "));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_nearer_microphone_is_used() {
+        assert!(through_pad(None, true, || false), "an earpiece in the pad");
+        assert!(through_pad(None, false, || true), "only the laptop's own");
+        assert!(!through_pad(None, false, || false), "a headset on this PC");
+        assert!(through_pad(Some("pad"), false, || false) && !through_pad(Some("pc"), true, || true));
+    }
+
+    /// How loud the second half comes out.
+    fn lifted(parts: &[(f32, f32)]) -> f32 {
+        let (mut g, mut s) = (Gain::new(), sound(parts));
+        g.all(&mut s, 0);
+        assert!(s.iter().all(|x| x.abs() <= 1.0));
+        loudness(&s[s.len() / 2..])
+    }
+
+    #[test]
+    fn quiet_speech_is_turned_up_and_noise_is_not() {
+        for loud in [0.3, 0.02, 0.002] {
+            let db = lifted(&[(1.0, 0.00005), (3.0, loud)]);
+            assert!((-25.0..-9.0).contains(&db), "{loud}: {db}");
+        }
+        // Loud speech is left alone.
+        assert!((lifted(&[(1.0, 0.0001), (3.0, 0.3)]) - loudness(&sound(&[(1.0, 0.3)]))).abs() < 0.5);
+        // Another microphone starts afresh.
+        let (mut g, mut s) = (Gain::new(), sound(&[(1.0, 0.0001), (2.0, 0.3)]));
+        g.all(&mut s, 0);
+        let mut far = sound(&[(0.3, 0.00005), (1.0, 0.002)]);
+        g.all(&mut far, 1);
+        assert!(loudness(&far[RATE / 2..]) > -25.0);
+        // A fan, or nothing at all.
+        assert!(lifted(&[(8.0, 0.004)]) < -44.0);
+        assert!(lifted(&[(4.0, 0.0)]) < -100.0);
+        // The room isn't taken for speech after a moment of nothing.
+        assert!(lifted(&[(0.2, 0.0), (6.0, 0.0017)]) < -44.0);
     }
 
     fn sound(parts: &[(f32, f32)]) -> Vec<f32> {

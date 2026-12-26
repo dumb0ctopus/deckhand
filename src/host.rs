@@ -4,7 +4,8 @@ use crate::config::{self, Config};
 use crate::engine::{is_game, Ctx, Cursor, Engine, Out, Reminder, Ui, SLOTS};
 use crate::gamepad::{Driver, Gamepad};
 use crate::inject::{self, Mouse};
-use crate::pad::{Output, Pad, PadState, Trigger, BUTTONS};
+use crate::pad::{Output, Pad, PadState, Report, Trigger, BUTTONS};
+use crate::{padmic, padsound};
 use crate::shell;
 use crate::text::{self, Clip, Field};
 use serde::Serialize;
@@ -54,9 +55,13 @@ pub struct Shared {
     pub pad_serial: Mutex<Option<String>>,
     pub gamepad: Gamepad,
     clicks: AtomicU32,
+    /// The keyboard shows emojis.
+    pub emoji: AtomicBool,
     /// The keyboard opened by itself, so it also closes by itself.
     auto_keyboard: AtomicBool,
     pub typing_password: AtomicBool,
+    /// Where that is on the screen, as far as is known.
+    typed_into: Mutex<Option<RECT>>,
     /// What will be typed into is at the top of the screen.
     keyboard_low: AtomicBool,
     /// The keyboard is at the top, out of the way of what is typed into.
@@ -83,8 +88,10 @@ impl Shared {
             pad_serial: Mutex::new(None),
             gamepad: Gamepad::start(),
             clicks: AtomicU32::new(0),
+            emoji: AtomicBool::new(false),
             auto_keyboard: AtomicBool::new(false),
             typing_password: AtomicBool::new(false),
+            typed_into: Mutex::new(None),
             keyboard_low: AtomicBool::new(false),
             keyboard_top: AtomicBool::new(false),
         }
@@ -142,6 +149,7 @@ pub fn set_ui(app: &AppHandle, ui: Ui) {
     if ui != Ui::Keyboard {
         sh.auto_keyboard.store(false, Relaxed);
         sh.typing_password.store(false, Relaxed);
+        sh.emoji.store(false, Relaxed);
     }
     sh.ui.store(match ui { Ui::None => 0, Ui::Deck => 1, Ui::Keyboard => 2 }, Relaxed);
 
@@ -177,15 +185,74 @@ pub fn set_ui(app: &AppHandle, ui: Ui) {
             let _ = w.set_position(PhysicalPosition::new(m.left, m.top));
             let _ = w.set_size(PhysicalSize::new(mw as u32, mh as u32));
         } else {
-            // Keep clear of what's being typed into: the pointer was just used to pick it.
-            let top = !sh.keyboard_low.swap(false, Relaxed) && inject::cursor().1 > m.top + mh * 55 / 100;
-            sh.keyboard_top.store(top, Relaxed);
-            place_keyboard(app);
             crate::voice::warm(app);
+            let app = app.clone();
+            std::thread::spawn(move || open_keyboard(&app, gen));
+            return;
         }
         let _ = w.show();
         let _ = w.set_always_on_top(true);
         let _ = app.emit_to(new, "open", true);
+    }
+}
+
+/// Shows the keyboard where it leaves what is typed into in view. Only the other program knows where
+/// that is, and it may be slow to say, so it isn't waited for long.
+fn open_keyboard(app: &AppHandle, gen: u32) {
+    let sh = shared(app);
+    let Some(w) = app.get_webview_window("osk") else { return };
+    let low = sh.keyboard_low.swap(false, Relaxed);
+    let work = shell::monitor_rect(front_window(app), true);
+    // Until it is known, the pointer was probably just used to pick it.
+    sh.keyboard_top.store(!low && inject::cursor().1 > work.top + (work.bottom - work.top) * 55 / 100, Relaxed);
+    let mut typed_into = None;
+    if !low && sh.front.lock().unwrap().profile != "menu" {
+        let (tell, told) = std::sync::mpsc::channel();
+        text::ask_spot(move |s| { let _ = tell.send(s); });
+        let spot = told.recv_timeout(Duration::from_millis(150)).ok().flatten();
+        typed_into = spot.and_then(|s| in_view(s, work));
+    }
+    *sh.typed_into.lock().unwrap() = typed_into;
+    if sh.ui_gen.load(Relaxed) != gen {
+        return;
+    }
+    place_keyboard(app);
+    let _ = w.show();
+    let _ = w.set_always_on_top(true);
+    let _ = app.emit_to("osk", "open", true);
+    // It was closed in the meantime.
+    if sh.ui_gen.load(Relaxed) != gen && sh.ui() != Ui::Keyboard {
+        let _ = app.emit_to("osk", "open", false);
+        let _ = w.hide();
+    }
+}
+
+/// The part of it that has to stay in view: a text box, or only the line in a whole page of text.
+fn in_view(s: text::Spot, work: RECT) -> Option<RECT> {
+    let tall = s.field.bottom - s.field.top > (work.bottom - work.top) * 35 / 100;
+    let part = if tall { s.line? } else { s.field };
+    covers(&work, &part).then_some(part)
+}
+
+fn covers(a: &RECT, b: &RECT) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+/// Moves the open keyboard if it hides what is typed into now.
+pub fn keep_clear(app: &AppHandle, spot: Option<text::Spot>) {
+    let sh = shared(app);
+    if sh.ui() != Ui::Keyboard || sh.front.lock().unwrap().profile == "menu" {
+        return;
+    }
+    let work = shell::monitor_rect(front_window(app), true);
+    let Some(part) = spot.and_then(|s| in_view(s, work)) else { return };
+    *sh.typed_into.lock().unwrap() = Some(part);
+    let Some(w) = app.get_webview_window("osk") else { return };
+    if let (Ok(p), Ok(s)) = (w.outer_position(), w.outer_size()) {
+        let now = RECT { left: p.x, top: p.y, right: p.x + s.width as i32, bottom: p.y + s.height as i32 };
+        if covers(&now, &part) {
+            place_keyboard(app);
+        }
     }
 }
 
@@ -196,12 +263,14 @@ fn place_keyboard(app: &AppHandle) {
     let menu = sh.front.lock().unwrap().profile == "menu";
     let over = menu.then(|| shell::frame(unsafe { GetForegroundWindow() }));
     let work = shell::monitor_rect(front_window(app), true);
-    let k = keyboard_place(work, over, sh.keyboard_top.load(Relaxed));
+    let typed_into = sh.typed_into.lock().unwrap().filter(|_| !menu);
+    let k = keyboard_place(work, over, typed_into, sh.keyboard_top.load(Relaxed));
     let _ = w.set_position(PhysicalPosition::new(k.left, k.top));
     let _ = w.set_size(PhysicalSize::new((k.right - k.left) as u32, (k.bottom - k.top) as u32));
 }
 
-fn keyboard_place(work: RECT, over: Option<RECT>, top: bool) -> RECT {
+/// Low, or else high, whichever leaves `typed_into` in view. If that isn't known, `top` decides.
+fn keyboard_place(work: RECT, over: Option<RECT>, typed_into: Option<RECT>, top: bool) -> RECT {
     let (mw, mh) = (work.right - work.left, work.bottom - work.top);
     let (mut w, h) = ((mw * 60 / 100).max(900).min(mw), (mh * 52 / 100).max(470).min(mh));
     let (mut from, mut to, mut floor) = (work.left, work.right, work.bottom);
@@ -218,9 +287,23 @@ fn keyboard_place(work: RECT, over: Option<RECT>, top: bool) -> RECT {
             }
         }
     }
+    // In a slim gap its keys would become tall and thin.
+    let h = h.min(w * 88 / 100);
     let x = from + (to - from - w) / 2;
-    let y = if top { work.top + 12 } else { floor - h - 12 };
-    RECT { left: x, top: y, right: x + w, bottom: y + h }
+    let (low, high) = (floor - h - 12, work.top + 12);
+    let at = |y| RECT { left: x, top: y, right: x + w, bottom: y + h };
+    let Some(t) = typed_into else { return at(if top { high } else { low }) };
+    const GAP: i32 = 8;
+    let t = RECT { top: t.top - GAP, bottom: t.bottom + GAP, ..t };
+    if let Some(y) = [low, high].into_iter().find(|&y| !covers(&at(y), &t)) {
+        return at(y);
+    }
+    // It's in the middle: a smaller one, on the side with more room.
+    let (above, below) = (t.top - high, floor - 12 - t.bottom);
+    let small = above.max(below).clamp(h * 55 / 100, h);
+    let (w, x) = (w * small / h, x + (w - w * small / h) / 2);
+    let y = if above > below { t.top - small } else { t.bottom }.clamp(high, floor - 12 - small);
+    RECT { left: x, top: y, right: x + w, bottom: y + small }
 }
 
 /// Where a notice goes.
@@ -402,6 +485,8 @@ fn follow_click(app: &AppHandle, text: bool) {
         return;
     }
     let app = app.clone();
+    // An open keyboard stays for as long as there is something to type into, whatever was clicked.
+    let at = (ui == Ui::None).then(inject::cursor);
     std::thread::spawn(move || {
         // Long enough to see whether it becomes a double-click. A browser that was only just asked
         // about its page may need another try or two.
@@ -412,7 +497,7 @@ fn follow_click(app: &AppHandle, text: bool) {
                 return;
             }
             let (tell, told) = std::sync::mpsc::channel();
-            text::ask_field(move |f| { let _ = tell.send(f); });
+            text::ask_field(at, move |f| { let _ = tell.send(f); });
             let f = told.recv_timeout(Duration::from_millis(1500)).unwrap_or(Field::No);
             let sh = shared(&app);
             if sh.clicks.load(Relaxed) != click || sh.ui() != ui {
@@ -516,7 +601,7 @@ pub fn refresh_front(app: &AppHandle) {
     if another && connected && sh.config.read().unwrap().auto_keyboard {
         // Browsers only start to describe their pages once somebody asks, which takes a slow PC a
         // while. Asked now, they are ready by the time a text box is clicked.
-        text::ask_field(|_| {});
+        text::ask_field(None, |_| {});
     }
     sh.gamepad.plug(connected && sh.config.read().unwrap().game_pad);
     update_status(app, |s| {
@@ -584,6 +669,8 @@ impl Out for Live {
     fn button(&mut self, b: Mouse, down: bool) {
         inject::button(b, down);
         if down {
+            // What the last click led to doesn't matter any more: this may select text there.
+            shared(&self.app).clicks.fetch_add(1, Relaxed);
             shared(&self.app).rumble(0, 60, 18);
         }
     }
@@ -694,7 +781,8 @@ fn appearance(cfg: &Config, profile: &str, ui: Ui, paused: bool, battery: Option
         rgb,
         // The five LEDs under the touchpad are the battery gauge.
         player_leds: if quiet { 0 } else { battery.map_or(0, |b| ((1u16 << b.div_ceil(20).max(1)) - 1) as u8) },
-        mute_led: crate::voice::LISTENING.load(Relaxed),
+        // Whoever listens, it shows.
+        mute_led: crate::voice::LISTENING.load(Relaxed) || crate::cable::LIVE.load(Relaxed),
         left: if feel && profile == "player" { Trigger::Soft } else { Trigger::Off },
         right: match (feel, profile) {
             (false, _) => Trigger::Off,
@@ -755,6 +843,7 @@ impl Session {
             paused: sh.paused.load(Relaxed),
             on_taskbar: matches!(front.profile.as_str(), "player" | "webvideo") && self.live.on_taskbar(now),
             cursor: self.live.cursor(now),
+            emoji: sh.emoji.load(Relaxed),
         };
         self.engine.step(s, (now - self.start).as_secs_f64(), dt, &ctx, &mut self.live);
 
@@ -775,6 +864,11 @@ impl Session {
     }
 
     /// The report to send now, if the pad's look or rumble has to change.
+    /// The pad is told everything again.
+    fn afresh(&mut self) {
+        self.shown = None;
+    }
+
     fn output(&mut self, battery: Option<u8>) -> Option<Output> {
         let sh = shared(&self.live.app);
         let profile = sh.front.lock().unwrap().profile.clone();
@@ -818,6 +912,9 @@ pub fn run_pad(app: AppHandle) {
         Ok(a) => a,
         Err(e) => return eprintln!("HID unavailable: {e}"),
     };
+    // Says that the speakers are muted while an earpiece plays, should this be cut short.
+    let note = config::folder().join("speakers.txt");
+    padsound::give_back(&note);
     loop {
         let Some(mut pad) = Pad::open(&mut api) else {
             std::thread::sleep(Duration::from_millis(1000));
@@ -827,11 +924,56 @@ pub fn run_pad(app: AppHandle) {
         let mut battery = None;
         let mut greeted = false;
         let mut heard = Instant::now();
+        // When the pad was asked for its microphone, how often it was told to stop, and when it last
+        // sent some.
+        let (mut asked, mut stops, mut spoke) = (None::<Instant>, 0, None::<Instant>);
+        // When something was last seen in its jack. It flickers while it is being pushed in.
+        let (mut plugged, mut muted) = (None::<Instant>, false);
+        let (mut plug, mut ear, mut tried) = (padsound::Plug::default(), None::<padsound::Player>, None::<Instant>);
+        // It can be here both ways. On a cable, Windows has its sound and microphone, so that one is used while
+        // there is one. It may also be on a cable to something else, which isn't looked for again and again.
+        let (mut turned_up, mut looks, mut looked) = (false, 0, Instant::now());
+        padmic::NEAR.store(pad.bluetooth, Relaxed);
         loop {
+            let mut instead = None;
             match pad.read(15) {
-                Ok(Some(s)) => {
+                Ok(Some(Report::Sound(p))) => {
+                    heard = Instant::now();
+                    spoke = Some(heard);
+                    padmic::heard(p);
+                }
+                Ok(Some(Report::State(s))) => {
                     heard = Instant::now();
                     battery = s.battery.or(battery);
+                    if s.contacts & 3 != 0 {
+                        plugged = Some(heard);
+                    }
+                    padmic::EARPIECE.store(plugged.is_some_and(|t| t.elapsed() < Duration::from_secs(1)), Relaxed);
+                    padmic::HEADSET.store(s.headset, Relaxed);
+                    muted = s.contacts & 4 != 0;
+                    let wanted = plug.look(s.contacts, heard) && shared(&app).config.read().unwrap().pad_sound;
+                    let play = wanted && pad.bluetooth;
+                    if wanted && !play && !turned_up {
+                        pad.turn_up();
+                    }
+                    turned_up = wanted && !play;
+                    if !pad.bluetooth || s.contacts & crate::pad::ON_USB == 0 {
+                        looks = 0;
+                    } else if looks < 8 && looked.elapsed() > Duration::from_millis(700) {
+                        (looks, looked) = (looks + 1, heard);
+                        instead = Pad::open(&mut api).filter(|p| !p.bluetooth);
+                    }
+                    if ear.as_ref().is_some_and(|e| e.over()) {
+                        ear = None;
+                    }
+                    if !play {
+                        (ear, tried) = (None, None);
+                    } else if ear.is_none() && tried.is_none_or(|t| t.elapsed() > Duration::from_secs(5)) {
+                        // Through a handle of its own, so that neither the sound nor the buttons wait. If the pad
+                        // takes no sound, it isn't asked over and over.
+                        tried = Some(heard);
+                        ear = api.open_path(&pad.path).ok().map(|d| padsound::Player::start(d, Some(note.clone())));
+                    }
                     if !greeted {
                         greeted = true;
                         *shared(&app).pad_serial.lock().unwrap() = Some(pad.serial.clone());
@@ -851,12 +993,58 @@ pub fn run_pad(app: AppHandle) {
                 }
                 Ok(None) if heard.elapsed() > Duration::from_secs(3) => break,
                 Ok(None) => {}
+                // Without its cable, it may still be here over Bluetooth.
+                Err(()) if !pad.bluetooth => {
+                    instead = (0..6).find_map(|_| {
+                        std::thread::sleep(Duration::from_millis(80));
+                        Pad::open(&mut api).filter(|p| p.bluetooth)
+                    });
+                    if instead.is_none() {
+                        break;
+                    }
+                }
                 Err(()) => break,
+            }
+            if let Some(p) = instead {
+                if let Some(e) = ear.take() {
+                    e.stop();
+                }
+                if padmic::OPEN.swap(false, Relaxed) {
+                    pad.listen(false);
+                }
+                // Its number stays: it is the one Bluetooth knows it by.
+                let serial = std::mem::take(&mut pad.serial);
+                pad = p;
+                if !pad.bluetooth {
+                    pad.serial = serial;
+                }
+                (tried, asked, stops, spoke, heard) = (None, None, 0, None, Instant::now());
+                turned_up = false;
+                padmic::NEAR.store(pad.bluetooth, Relaxed);
+                ses.afresh();
+                *shared(&app).pad_serial.lock().unwrap() = Some(pad.serial.clone());
+                update_status(&app, |st| st.bluetooth = pad.bluetooth);
             }
             if let Some(o) = ses.output(battery) {
                 pad.write(&o);
             }
+            if pad.bluetooth {
+                let want = padmic::wanted();
+                let long = |t: Option<Instant>| t.is_none_or(|t| t.elapsed() > Duration::from_millis(400));
+                // It may not have heard, or have been left on by an earlier run. Another program may want
+                // it too, so it isn't told to stop for ever.
+                let again = if want { long(spoke) || muted } else { !long(spoke) && stops < 3 };
+                if want != padmic::OPEN.load(Relaxed) || again && long(asked) {
+                    pad.listen(want);
+                    padmic::OPEN.store(want, Relaxed);
+                    asked = Some(Instant::now());
+                    stops = if want { 0 } else { stops + 1 };
+                }
+            }
         }
+        padmic::NEAR.store(false, Relaxed);
+        padmic::OPEN.store(false, Relaxed);
+        padmic::EARPIECE.store(false, Relaxed);
         ses.engine.release_all(&mut ses.live);
         shared(&app).gamepad.plug(false);
         *shared(&app).pad_serial.lock().unwrap() = None;
@@ -921,26 +1109,57 @@ mod tests {
     #[test]
     fn the_keyboard_stands_beside_start() {
         let work = r(0, 0, 1920, 1032);
-        let k = keyboard_place(work, None, false);
+        let k = keyboard_place(work, None, None, false);
         assert_eq!((k.left, k.right, k.bottom), (384, 1536, 1020));
-        assert_eq!(keyboard_place(work, None, true).top, 12);
+        assert_eq!(keyboard_place(work, None, None, true).top, 12);
         // Start at the left, as Windows 10 had it.
-        let k = keyboard_place(work, Some(r(0, 142, 858, 1032)), false);
+        let k = keyboard_place(work, Some(r(0, 142, 858, 1032)), None, false);
         assert!(k.left >= 858 && k.right <= 1920 && k.right - k.left > 1000, "{k:?}");
         // Start in the middle.
-        let k = keyboard_place(work, Some(r(531, 142, 1389, 1032)), false);
+        let k = keyboard_place(work, Some(r(531, 142, 1389, 1032)), None, false);
         assert!(k.left >= 1389 && k.right <= 1920, "{k:?}");
         // The taskbar was hidden, and came out with it.
-        let k = keyboard_place(r(0, 0, 1920, 1080), Some(r(0, 142, 858, 1032)), false);
+        let k = keyboard_place(r(0, 0, 1920, 1080), Some(r(0, 142, 858, 1032)), None, false);
         assert!(k.bottom <= 1032 && k.top > 0, "{k:?}");
         // A small laptop.
-        let k = keyboard_place(r(0, 0, 1366, 720), Some(r(340, 40, 1026, 720)), false);
+        let k = keyboard_place(r(0, 0, 1366, 720), Some(r(340, 40, 1026, 720)), None, false);
         assert!(k.left >= 1026 && k.right <= 1366 && k.right - k.left >= 300, "{k:?}");
         // No room beside it, or no side at all.
-        assert_eq!(keyboard_place(work, Some(r(0, 0, 1920, 1080)), false), keyboard_place(work, None, false));
-        assert_eq!(keyboard_place(work, Some(r(300, 0, 1620, 1032)), false), keyboard_place(work, None, false));
+        assert_eq!(keyboard_place(work, Some(r(0, 0, 1920, 1080)), None, false), keyboard_place(work, None, None, false));
+        assert_eq!(keyboard_place(work, Some(r(300, 0, 1620, 1032)), None, false), keyboard_place(work, None, None, false));
         // A second screen to the left of the first.
-        let k = keyboard_place(r(-2560, 0, 0, 1400), Some(r(-2560, 300, -1700, 1400)), false);
+        let k = keyboard_place(r(-2560, 0, 0, 1400), Some(r(-2560, 300, -1700, 1400)), None, false);
         assert!(k.left >= -1700 && k.right <= 0, "{k:?}");
+    }
+
+    #[test]
+    fn the_keyboard_never_hides_what_is_typed_into() {
+        let work = r(0, 0, 1920, 1032);
+        let place = |t| keyboard_place(work, None, Some(t), false);
+        let (low, high) = (keyboard_place(work, None, None, false), keyboard_place(work, None, None, true));
+        assert_eq!(place(r(500, 900, 1400, 960)), high, "a chat's box at the bottom");
+        assert_eq!(place(r(300, 60, 1600, 95)), low, "a search box at the top");
+        assert_eq!(place(r(0, 700, 340, 740)), low, "a box beside where it goes");
+        // Wherever a box is, and on any screen.
+        for work in [work, r(0, 0, 1366, 728), r(0, 0, 3840, 2088), r(-2560, 200, 0, 1600)] {
+            let (w, h) = (work.right - work.left, work.bottom - work.top);
+            for top in (0..h - 60).step_by(7) {
+                let t = r(work.left + w / 4, work.top + top, work.right - w / 4, work.top + top + 56);
+                let k = keyboard_place(work, None, Some(t), false);
+                assert!(!covers(&k, &t), "{k:?} over {t:?}");
+                assert!(k.left >= work.left && k.right <= work.right && k.top >= work.top && k.bottom <= work.bottom, "{k:?}");
+                assert!(k.bottom - k.top >= h * 28 / 100, "too small to read: {k:?} for {t:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_page_of_text_only_needs_its_line_in_view() {
+        let work = r(0, 0, 1920, 1032);
+        let (page, line, small) = (r(100, 80, 1800, 1000), r(100, 700, 1800, 724), r(500, 900, 1400, 960));
+        assert_eq!(in_view(text::Spot { field: page, line: Some(line) }, work), Some(line));
+        assert_eq!(in_view(text::Spot { field: page, line: None }, work), None);
+        assert_eq!(in_view(text::Spot { field: small, line: Some(line) }, work), Some(small));
+        assert_eq!(in_view(text::Spot { field: r(-9000, -9000, -8800, -8980), line: None }, work), None, "kept out of sight");
     }
 }

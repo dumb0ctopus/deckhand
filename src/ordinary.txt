@@ -1,0 +1,420 @@
+# Ordinary, correct sentences, for a test in repair.rs: none of them may be changed.
+# lucky, mercy, blessing, praise, Sunday: words that are also names
+We were lucky to get a table at all.
+You are so lucky to live near the beach.
+I got lucky with the traffic this morning.
+Lucky for me, the bus was late too.
+It was a lucky guess, nothing more.
+He wore his lucky shirt to the final.
+The lucky winner gets a trip to Kenya.
+Seven is supposed to be a lucky number.
+They were lucky the repair work had finished by then.
+She was the lucky one in that family.
+If we are lucky, the centre will still be open.
+Third time lucky, I suppose.
+That was a lucky escape for the driver.
+My lucky number came up twice in one week.
+A lucky few got seats near the front.
+Thank your lucky stars that nobody was hurt.
+How lucky we are to have clean water.
+Lucky said he would bring the drinks.
+I told Lucky to wait by the gate.
+Some people are just born lucky.
+Have mercy on us.
+The judge showed no mercy.
+Mercy, can you book the room for six?
+We are at the mercy of the weather.
+Mercy and her brother left an hour ago.
+It was an act of mercy.
+What a blessing that child has been.
+He asked for his father's blessing before the wedding.
+Give her some praise when she gets it right.
+See you on Sunday after church.
+Every Sunday we eat at my grandmother's place.
+# part, pad, party, apart
+The best part of the film was the ending.
+Part of me wants to stay at home.
+I ordered a spare part for the washing machine.
+Which part of the city do you live in?
+She plays the part of the queen.
+It was a hard part to learn by heart.
+For the most part, the course is easy.
+The part we need is out of stock.
+Take the engine apart and clean every part.
+He took part in the race last year.
+This glue will work for the part that broke.
+The new part doesn't fit the old machine.
+Connect the part to the frame with two screws.
+In that part of the country it rains all year.
+We part at the station and meet again in June.
+Can you park in that part of the car park?
+The part I like most is the chorus.
+It is part of the job, so get used to it.
+The mechanic said the part will be here on Monday.
+You did your part, so don't feel bad.
+# eyes, ears, mouth, mouse, piece, peace, jack
+Close your eyes and count to ten.
+Her eyes are brown like her mother's.
+My eyes hurt when I look at the screen all day.
+Keep your eyes on the road.
+The doctor put drops in my eyes.
+I couldn't believe my eyes.
+He has eyes in the back of his head.
+The baby opened her eyes and smiled.
+All eyes were on the stage.
+I connect with people better when I can see their eyes.
+Turn your eyes to the left and hold still.
+Rest your eyes for a few minutes.
+Cover your mouth when you cough.
+The mouse ran under the fridge.
+A mouse piece is missing from the board game.
+Plug the mouse into the other port.
+My mouse stopped working, so I used the touchpad.
+There is a piece of cake left for you.
+Give me a piece of paper and a pen.
+He wants to live in peace.
+Both ears were ringing after the concert.
+A piece of the plate broke off.
+The mouse is on the desk next to the phone.
+Jack plugged the speaker into the wall.
+The headphone jack on this phone is broken.
+Use the jack to lift the car before you change the tyre.
+The mouth of the river is two miles wide.
+We ate a piece of fish each.
+# two, too, to, cramps
+We need two more chairs.
+I have two brothers and one sister.
+It's too hot to go outside.
+Two of them came too late to eat.
+She had two cramps in her leg during the race.
+The runner got cramps in both legs.
+Are the two of you coming to dinner?
+Two cups of rice should be enough.
+It was too cramped in the back of the van.
+There are two buttons there, so they need labels.
+I went to the shop too.
+Two weeks is too long to wait.
+Those two are always late.
+Cut it in two and give me half.
+Give the two boys something to eat.
+The two shops there need more staff.
+# center, centre
+The shopping center closes at nine.
+Meet me in the center of the square.
+The health centre is behind the post office.
+The centre of gravity is a basic idea in physics.
+She works in the city centre and travels a lot.
+The center lane is closed to cars.
+A new sports centre opened near our house.
+Stand in the centre so that everyone can see you.
+The call center put me on hold for an hour.
+Clean water matters in a dry year.
+The center of the cake was still raw.
+The town centre is empty after dark.
+They built a training centre on the old farm.
+They built a heritage centre on the old farm.
+The sunny heritage coast draws crowds in July.
+It was sunny at the heritage site.
+We had a sunny afternoon in the centre of town.
+The heritage center is closed on Mondays.
+The job centre sent me a letter.
+He is always the center of attention.
+The data center used more power than the whole town.
+# sentences with their own names, said right
+I went to Sonni Heritage Centre with the kids.
+Adaeze Okonkwo is getting married in March.
+Tunde said he would call me back.
+We drove from Ikeja to Yaba in two hours.
+Take the Third Mainland Bridge if there is no traffic.
+Victoria Island floods when it rains.
+Chidinma and Kelechi are cousins.
+I got my laptop from Computer Village.
+The flight leaves from Murtala Muhammed Airport at six.
+Osimhen scored twice in the second half.
+My teapot doesn't fit in the box.
+The bathrobe on the door needs washing.
+Femi bought suya for everyone.
+# names that aren't theirs
+Becky moved to Leeds last summer.
+Remi is Kemi's older sister.
+Bolu and Bola are twins.
+Temi cooked for ten people.
+Emmanuel never answers his phone.
+Chika lives two streets from Chike.
+I met Tola's husband at the party.
+Ask Dele whether the dale is worth a visit.
+Nikki and Vicky went to the cinema.
+Mr Bakare teaches us maths.
+Yemi wants to open a bakery.
+Ada wrote the first computer program.
+My friend Rocky has a small dog.
+Mickey ran the shop until he retired.
+Kofi and Ama are from Accra.
+Uchenna said that the rent went up again.
+Ricky lent me his guitar.
+Victor hugged his mother at the airport.
+Johnson won by a hundred votes.
+# near sounds of what they type
+The pipe under the sink is leaky.
+The luggage was too heavy to carry.
+The lackey did whatever he was told.
+The locker key is lost.
+The rocky path leads to the lake.
+Hockey is played on grass or on ice.
+She has a sticky label on her bag.
+The tunnel is closed at night.
+Put the tuna in the fridge.
+Can we meet at ten today?
+One day you will thank me.
+It took a ten day trip to get there.
+The turnip soup was better than it sounds.
+He is an amateur boxer.
+She left her umbrella on the train.
+I keep my bank card in my wallet.
+This towel is still damp.
+The sugar ran out, so I used honey.
+The jelly was too soft to cut.
+We had jollof rice and fried fish.
+The danger has passed.
+The dango at that stall is sweet.
+Pay the stack of bills on the table.
+The barber cut my hair too short.
+There is a dungeon under the castle.
+His uncle keeps goats and chickens.
+The firm wear black on Fridays.
+The rust on the gate is getting worse.
+# two words that could be one
+The green house on the corner is for sale.
+We stayed in a light room with big windows.
+Please back up the files before you go.
+I can't log in to my account.
+Let me set up the table for you.
+I work out three times a week.
+The land lady luck gave him was dry.
+Hand back the keys when you leave.
+The screen shut down by itself.
+The screen shot past us on a trolley.
+He left his bath robe on the chair.
+The hand brake lever is stiff.
+She has a green horse on her shirt.
+I hooked the horse to the cart.
+The horse was moved to another barn.
+We wait for the lift every day.
+The bass player wore a robe on stage.
+The dish cloth is in the sink.
+Put the web hook on the wall by the ladder.
+The play station at the nursery has blocks and paint.
+It was a hot dog day in August.
+Some times are better than others.
+Any one of these will do.
+The tooth passed through without a scan.
+Bat tubs are not a thing.
+The moth piece in the museum was made of silk.
+# deckhands, senses, postscripts
+He worked as a deckhand on a trawler.
+The deckhand threw the rope to the shore.
+We need all hands on deck.
+A deck hand fell into the water and was rescued.
+The captain shouted at the deck hand.
+Every deckhand gets two days off.
+Deckhand is a hard job in winter.
+The old deckhand doesn't sleep much.
+It says PS five times on that page.
+There is a dual sense of pride and loss in the poem.
+The word has a dual sense.
+The dual carriageway is closed.
+Common sense is not so common.
+They fought a duel since neither would say sorry.
+P.S. Five of us are coming.
+P.S. I love you.
+The deck needs a coat of paint.
+She has a good sense of humour.
+# messages
+Are you still coming over tonight?
+I'm on my way, give me ten minutes.
+Sorry I missed your call, I was in a meeting.
+Can you send me the address again?
+Happy birthday, I hope you have a great day.
+Let me know when you get home.
+What time does the match start?
+I'll be there in half an hour.
+Don't forget to buy milk on the way back.
+Thanks for dinner last night, it was lovely.
+Did you see the news this morning?
+No worries, we can do it another day.
+My phone is about to die, so I'll text you later.
+Good luck with your exam tomorrow.
+Please call me when you are free.
+The traffic is terrible, start without me.
+I left my charger at your place.
+Who is picking up the children today?
+Tell your mum I said hello.
+We should catch up soon.
+Is it okay if I bring a friend?
+I can't talk right now, what's up?
+The electricity went off again.
+See you at the usual place.
+Congratulations on the new job!
+I'm not feeling well, so I'll stay at home.
+Could you lend me your ladder this weekend?
+How much do I owe you for the tickets?
+The plumber is coming between two and four.
+Your parcel is with the neighbour at number twelve.
+# work
+Please find the report attached.
+The meeting has been moved to three o'clock.
+We need to finish the budget by Friday.
+Could you review the contract before noon?
+Sales went up by eight percent in May.
+I will be out of the office next week.
+The client asked for a few small changes.
+Let's take this offline.
+The deadline is the end of the month.
+Our team won an award for customer service.
+Please sign both copies and send one back.
+The invoice was paid on the fifteenth.
+We are hiring two engineers and a designer.
+The server was down for an hour last night.
+Send me the latest version of the slides.
+The minutes of the last meeting were approved.
+Her presentation was clear and short.
+The supplier raised its prices again.
+Can everyone see my screen?
+Let me share my screen for a moment.
+I agree with the first point but not the second.
+The project is two weeks behind schedule.
+We compared three quotes before we chose one.
+The warehouse is running out of boxes.
+He resigned after eleven years.
+# technology
+Restart the router and try again.
+The update takes about ten minutes.
+Press and hold the power button for five seconds.
+My laptop runs hot when I play games.
+The app crashes when I open the settings.
+I deleted the wrong folder by mistake.
+Turn the brightness down, please.
+The controller won't connect to the console.
+Charge the pad before you play.
+The battery lasts about six hours.
+The keyboard has no number pad.
+You can pair up to four controllers.
+The left trigger is stiff.
+Windows wants to install an update.
+The cable is too short to reach the television.
+Copy the link and paste it in the chat.
+The website is down for maintenance.
+I need a stronger password.
+The printer is out of ink again.
+We compared three TPs before choosing one.
+The NGO sent its CVs to the wrong address.
+Take a photo of the receipt and upload it.
+The video keeps buffering.
+Type the code that we sent to your phone.
+Mute your microphone when you are not speaking.
+The speaker crackles at high volume.
+# home, food, health
+Boil the water before you add the rice.
+Chop two onions and fry them until they are golden.
+The soup needs more salt.
+Leave the dough to rise for an hour.
+Take two tablets after every meal.
+The nurse said my blood pressure is normal.
+I have had a headache since yesterday.
+The dentist found two cavities.
+Drink more water and get some sleep.
+The baby has a fever, so we went to the clinic.
+Wash your hands before you eat.
+We are out of eggs and bread.
+The oven takes ages to heat up.
+Hang the shirts outside to dry.
+The dog chewed my left shoe.
+The roof leaks when it rains hard.
+Somebody left the gate open.
+The neighbours are having a party again.
+I burnt the toast this morning.
+There is a hole in my sock.
+The curtains are too long for that window.
+He is allergic to peanuts.
+# travel and places
+The train to Manchester leaves from platform four.
+How do I get to the airport from here?
+Turn left at the lights and keep going.
+The hotel room had a view of the harbour.
+We hired bicycles and rode along the coast.
+The museum is free on the first Monday of the month.
+My passport expires in September.
+The ferry was cancelled because of the wind.
+It rained for the whole trip.
+We got lost in the old town.
+The queue for the visa was two hours long.
+There is a pharmacy across the street.
+The beach was full of seaweed.
+Fill the tank before we leave the city.
+The bridge is closed for repairs.
+They camped by the lake for a week.
+# news, school, stories, opinions
+The minister promised to build more schools.
+Voters go to the polls in February.
+The storm knocked down trees across the county.
+Scientists found water under the surface of the moon.
+The company said that profits fell last year.
+Police are looking for two men in a white van.
+The striker missed a penalty in extra time.
+The home team won by two goals to nil.
+Our teacher gave us an essay to write by Thursday.
+The square root of nine is three.
+Plants need light to make food.
+The French Revolution began in 1789.
+Photosynthesis happens in the leaves.
+Once upon a time there was a king with three daughters.
+The old man walked slowly down the hill.
+She opened the letter with shaking hands.
+Nobody had lived in the house for years.
+The wolf waited at the edge of the forest.
+It was the best meal I had ever eaten.
+I think the book is better than the film.
+In my opinion, the price is too high.
+Music sounds better on a good pair of speakers.
+You can't please everyone all of the time.
+Honestly, I don't mind either way.
+To be fair, he did warn us.
+The more you practise, the easier it gets.
+Actions speak louder than words.
+Better late than never.
+He who laughs last laughs longest.
+The early bird catches the worm.
+# numbers, addresses, plans, letters
+It costs forty-five pounds and ninety-nine pence.
+Go to youtube.com and search for the trailer.
+My email is david@gmail.com.
+Room 12B is on the second floor.
+We have a plan B if it rains.
+Vitamin C is good for you.
+The answer is x plus y.
+Is it spelt with a k or a c?
+It is spelt s o n i.
+The bag weighs 3 kg and is 40 cm long.
+He came 2nd in the 100 m race.
+Flight BA75 lands at 6:30.
+Grade A eggs cost more.
+# Lagos English
+Oga, how far na?
+I dey go di market now now.
+No wahala, we go see tomorrow.
+Please dash the gate man something small.
+The light has gone again, on the gen.
+My oga at the office is travelling.
+I will be coming late because of go-slow.
+She is my senior sister, not my mother.
+He is not on seat, try after lunch.
+Well done, how was the journey?
+# another language
+Je suis content de te voir, comment vas-tu?
+Il fait beau ce matin, on sort?
+Buenos días, ¿cómo está tu familia?
+La vie est belle au bord de la mer.
+Bawo ni, se daadaa ni?
+Kedu ka i mere, nwanne m?
+Wetin dey happen for Lagos today?
+Abeg no vex, I go come tomorrow.

@@ -1,8 +1,10 @@
 //! Volume, what's playing, and the "keep watching" shelf from VLC's history.
 
+use crate::padsound::{HUSHED, QUIET};
 use crate::shell;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering::Relaxed;
 use windows::Media::Control::*;
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::*;
@@ -26,7 +28,8 @@ pub fn volume() -> Option<Volume> {
     unsafe {
         Some(Volume {
             level: (e.GetMasterVolumeLevelScalar().ok()? * 100.0).round() as u8,
-            muted: e.GetMute().ok()?.as_bool(),
+            // Muted only so that an earpiece in the pad is heard alone doesn't count.
+            muted: e.GetMute().ok()?.as_bool() && (!HUSHED.load(Relaxed) || QUIET.load(Relaxed)),
         })
     }
 }
@@ -38,7 +41,11 @@ pub fn set_volume(level: Option<u8>, muted: Option<bool>) -> Option<Volume> {
             e.SetMasterVolumeLevelScalar(l.min(100) as f32 / 100.0, std::ptr::null()).ok()?;
         }
         if let Some(m) = muted {
-            e.SetMute(m, std::ptr::null()).ok()?;
+            if HUSHED.load(Relaxed) {
+                QUIET.store(m, Relaxed);
+            } else {
+                e.SetMute(m, std::ptr::null()).ok()?;
+            }
         }
     }
     volume()

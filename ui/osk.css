@@ -1,63 +1,106 @@
-/* Ten columns all the way down, so up and down always go where you expect. */
-html { font-size: min(2.9vh, 1.75vw); }
-body { height: 100vh; padding: .3rem; transition: opacity .12s, transform .12s; }
+/* Laid out like a real keyboard: nearly square keys, what works on the text down the sides, and Enter as
+   high as two rows. Letters have the brightest keys, and only Enter has a colour. */
+:root { --board: #12141a; --edge: #ffffff14; --cap: #262a35; --low: #1a1d25; --fg: #f3f4f7; --soft: #a3abbd; --chip: #343a49; --on: #414859; --plate: #fff; --on-plate: #0d0f14; --hair: #2c313d; }
+@media (prefers-color-scheme: light) {
+  .match { --board: #e4e6ec; --edge: #0000001a; --cap: #fff; --low: #d2d6df; --fg: #14161c; --soft: #596072; --chip: #bcc2ce; --on: #a9b1c0; --plate: #14161c; --on-plate: #fff; --hair: #c1c7d2; }
+}
+html { font-size: min(2.95vh, 1.4vw); }
+body { height: 100vh; padding: .3rem; color: var(--fg); transition: opacity .12s, transform .12s; }
 body.closed { opacity: 0; transform: translateY(.8rem); }
-#keys { position: relative; height: 100%; padding: .75rem; border-radius: 1.7rem; background: var(--ink); display: grid; grid-template: repeat(7, minmax(0, 1fr)) / repeat(10, minmax(0, 1fr)); gap: .42rem; }
-.k { position: relative; display: flex; align-items: center; justify-content: center; gap: .55rem; min-width: 0; padding: 0 .5rem; border-radius: .95rem; background: var(--panel); font: 600 1.7rem/1 var(--display); white-space: nowrap; transition: color .07s, background-color .07s; }
-.k > * { z-index: 2; }
-.k.word { background: none; font-size: 1.35rem; }
-.k.word > span { overflow: hidden; text-overflow: ellipsis; line-height: 1.3; }
-.k.do { background: var(--key); font-size: 1.15rem; }
-.k.tool { background: none; font-size: 1.05rem; color: var(--dim); gap: .45rem; }
-.k.tool svg.line-art, .k.paste > svg { width: 1.5rem; height: 1.5rem; flex: none; }
-.k.paste { justify-content: start; padding: 0 1.1rem; background: var(--key); font-size: 1.15rem; }
-.k.paste span { color: var(--dim); font: 400 1.15rem/1.3 var(--text); overflow: hidden; text-overflow: ellipsis; }
-.k .glyph { font-size: .92rem; }
-.k.none { color: var(--key-2); }
-.k.none span { color: var(--key-2) !important; }
-.k.mic { background: var(--key); font-size: 1.2rem; }
-.k.mic svg.line-art { width: 1.55rem; height: 1.55rem; flex: none; }
+/* Twelve columns, each two tracks wide, for what takes half a column more. */
+#keys { position: relative; height: 100%; padding: .75rem; border-radius: 1.7rem; background: var(--board); box-shadow: inset 0 0 0 1px var(--edge); display: grid; grid-template: .8fr repeat(5, minmax(0, 1fr)) / repeat(24, minmax(0, 1fr)); gap: .45rem; }
+.k { position: relative; z-index: 1; display: flex; align-items: center; justify-content: center; gap: .65rem; min-width: 0; min-height: 0; border-radius: .95rem; font: 400 1.15rem/1 var(--text); white-space: nowrap; transition: color .07s, background-color .07s; }
+.k svg.line-art { width: 1.75rem; height: 1.75rem; flex: none; stroke-width: 1.5; }
+.k.cap { background: var(--cap); font: 400 2.1rem/1 "Segoe UI Variable Display", "Segoe UI", sans-serif; }
+.k.digit { color: var(--soft); font-size: 1.65rem; }
+.k.com { font-size: 1.25rem; }
+/* These hang lower than the rest. */
+.k.at { padding-bottom: .42rem; }
+.k.low { padding-bottom: .26rem; }
+.k.do { background: var(--low); }
+/* A picture, and under it a button of the pad or a name. Both are as high on every key, so they line up
+   along the rows. A picture has some air of its own above it, which the last line makes up for. */
+.k.side { flex-direction: column; gap: .36rem; padding-bottom: .12rem; }
+.k.side > span:last-child:not(.glyph) { color: var(--soft); font-size: .95rem; line-height: 1.4rem; }
+.sign { font: 400 1.35rem/1.75rem "Segoe UI Variable Display", "Segoe UI", sans-serif; }
+.k .glyph { width: auto; min-width: 1.4rem; height: 1.4rem; padding: .25em .36rem 0; border-radius: .4rem; background: var(--chip); color: inherit; font: 600 .78rem/1 var(--display); }
+/* The shapes sit on the same chip as L2 and R3. */
+.k .glyph:not(.word) { width: 1.4rem; padding: 0; }
+.k .glyph svg.line-art { width: 58%; height: 58%; stroke-width: 2.8; }
+.k.none { opacity: .4; }
+.k.on { background: var(--on); }
+.k.on .glyph { background: #8884; }
+
+/* Words, and whatever else stands between the microphone and Done. */
+.k.word { font-size: 1.4rem; padding: 0 .6rem; }
+.k.word > span:not(.glyph) { overflow: hidden; text-overflow: ellipsis; line-height: 1.35; padding-bottom: .22rem; }
+/* A hair between them. */
+.k.word + .k.word::before { content: ""; position: absolute; left: -.23rem; top: 26%; height: 48%; width: 1px; background: var(--hair); }
+.wide { align-self: center; min-width: 0; padding: 0 1.1rem; font-size: 1.3rem; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hint { color: var(--soft); font-size: 1.15rem; }
+/* The newest words are the ones to see, so a long sentence is cut at the start. */
+.live { direction: rtl; max-width: max-content; margin: 0 1.1rem; padding: 0; }
+.live.hint { direction: ltr; }
+.note { display: grid; gap: .5rem; font-size: 1.1rem; white-space: normal; }
+.bar { height: .32rem; border-radius: .16rem; background: var(--chip); overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: inherit; background: var(--bar); transition: width .2s; }
+.k.yes { background: var(--bar); color: #fff; }
+.peek { position: relative; z-index: 3; display: none; align-self: stretch; align-content: center; background: var(--board); }
+.peeking .peek { display: block; }
+/* The microphone is slim, and its box isn't. */
+.k.mic > svg.line-art { margin-left: -.35rem; }
 .k.mic.on { background: var(--bar); color: #fff; }
-.k.mic.on .glyph { background: #fff; color: var(--ink); }
+.k.mic.on .glyph { background: #fff; color: #0d0f14; }
 /* Five bars that rise with the voice, the middle one most. */
-.waves { display: flex; align-items: center; gap: .16rem; height: 1.5rem; }
+.waves { display: flex; align-items: center; justify-content: center; gap: .18rem; width: 1.75rem; height: 1.6rem; }
 .waves i { width: .2rem; height: 100%; border-radius: .1rem; background: currentColor; transform: scaleY(calc(.16 + var(--level, 0) * var(--k))); transition: transform .08s; }
 .waves i:nth-child(1), .waves i:nth-child(5) { --k: .3; }
 .waves i:nth-child(2), .waves i:nth-child(4) { --k: .55; }
 .waves i:nth-child(3) { --k: .84; }
-.wide { align-self: center; min-width: 0; padding: 0 1rem; font-size: 1.35rem; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.hint { color: var(--dim); font-size: 1.1rem; }
-/* The newest words are the ones to see, so a long sentence runs off at the start. */
-.live { display: flex; justify-content: flex-end; max-width: max-content; }
-.live.hint { justify-content: flex-start; }
-.note { display: grid; gap: .5rem; font-size: 1.12rem; white-space: normal; }
-.bar { height: .32rem; border-radius: .16rem; background: var(--key); overflow: hidden; }
-.bar i { display: block; height: 100%; border-radius: inherit; background: var(--bar); transition: width .2s; }
-.k.yes { background: var(--bar); color: #fff; }
-.k svg.line-art { flex: none; }
-.k.do svg.line-art { width: 1.4rem; height: 1.4rem; }
-.k.on { background: var(--key-2); color: var(--shell); }
-.k.focus { background: none; color: var(--ink); }
-.k.focus.mic .glyph { background: var(--ink); color: var(--shell); }
-.k.focus span { color: var(--ink); }
-.k.focus .glyph { background: var(--ink); color: var(--shell); }
-.k.hit { background: var(--bar); color: #fff; }
-.plate { position: absolute; z-index: 0; top: 0; left: 0; border-radius: .95rem; background: var(--shell); transition: transform .07s ease-out, width .07s ease-out; }
-.k { z-index: 1; }
-/* While the right stick points at something else, Cross belongs to the pointer. */
-.point .plate { background: none; box-shadow: inset 0 0 0 .16rem var(--key-2); }
-.point .k.focus, .point .k.focus span { color: var(--shell); }
-.point .k.focus .glyph { background: var(--key-2); }
 
-/* Beside Start on a small screen there is only a slim gap: labels go under their buttons, or go. */
-@media (max-aspect-ratio: 11/10) {
-  html { font-size: min(2.9vh, 2.55vw); }
-  .k.do, .k.tool { flex-direction: column; gap: .3rem; font-size: .82rem; }
-  .k.do .glyph, .k.tool .glyph { font-size: .8rem; }
-  .k.mic { font-size: 0; }
-  .k.mic svg.line-art, .k.mic .waves, .k.mic .glyph { font-size: 1rem; }
-  .k.word { font-size: 1.15rem; }
-  .k.word:last-of-type .glyph { display: none; }
-  .note { font-size: .9rem; }
-  .wide { padding: 0 .5rem; }
+.k.space i { width: 34%; height: .17rem; border-radius: .1rem; background: var(--soft); }
+.k.space .glyph { position: absolute; left: 1rem; }
+.k.enter { background: var(--bar); color: #fff; }
+.k.enter .glyph { background: #fff3; }
+
+.emoji { font: 400 1.5rem/1.75rem "Segoe UI Emoji", sans-serif; }
+.k.emoji { font: 400 2.5rem/1 "Segoe UI Emoji", sans-serif; }
+.k.word.emoji { font-size: 1.7rem; }
+.k.tab { color: var(--soft); }
+.k.tab.on { background: var(--cap); color: var(--fg); }
+/* How far down the emojis go. */
+.far { position: absolute; right: .28rem; top: 18%; bottom: 20%; width: .2rem; }
+.far i { position: absolute; width: 100%; border-radius: .1rem; background: var(--on); }
+
+.k.focus { background: none; color: var(--on-plate); }
+.k.focus > span { color: inherit !important; }
+.k.focus .glyph { background: #8884; color: inherit; }
+.k.focus.space i { background: currentColor; }
+.k.hit:not(.emoji) { background: var(--bar); color: #fff; }
+.plate { position: absolute; z-index: 0; top: 0; left: 0; border-radius: .95rem; background: var(--plate); transition: transform .07s ease-out, width .07s ease-out, height .07s ease-out; }
+/* While the right stick points at something else, Cross belongs to the pointer. */
+.point .plate { background: none; box-shadow: inset 0 0 0 .16rem var(--on); }
+.point .k.focus { color: var(--fg); }
+
+/* Beside Start on a small screen there is only a slim gap. */
+@media (max-aspect-ratio: 13/10) {
+  html { font-size: min(2.9vh, 2.5vw); }
+  body { display: grid; align-items: end; }
+  #keys { height: min(100%, 86vw); padding: .6rem; border-radius: 1.4rem; gap: .35rem; }
+  .k, .plate { border-radius: .7rem; }
+  .k { gap: .4rem; font-size: 1rem; }
+  .k.cap { font-size: 1.7rem; }
+  .k.digit { font-size: 1.4rem; }
+  .k.com { font-size: .95rem; }
+  .k.side > span:last-child:not(.glyph) { font-size: .82rem; line-height: 1.25rem; }
+  .k svg.line-art { width: 1.5rem; height: 1.5rem; }
+  .sign { font-size: 1.05rem; line-height: 1.5rem; }
+  .k .glyph { min-width: 1.25rem; height: 1.25rem; padding: .25em .22rem 0; font-size: .68rem; }
+  .k .glyph:not(.word) { width: 1.25rem; }
+  .k.word { font-size: 1.15rem; padding: 0 .3rem; }
+  .k.emoji { font-size: 1.9rem; }
+  .k.space .glyph { left: .6rem; }
+  .wide { padding: 0 .6rem; font-size: 1.1rem; }
+  .note { font-size: .88rem; }
+  .live .more { display: none; }
 }
