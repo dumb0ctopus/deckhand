@@ -1,6 +1,6 @@
 [package]
 name = "deckhand"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 description = "DeckHand: drive a Windows PC from the sofa with a DualSense"
 license = "MIT"
