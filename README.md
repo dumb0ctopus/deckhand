@@ -28,6 +28,9 @@ and a full-screen launcher. It waits quietly in the background, and wakes up whe
 
 ## Get started
 
+**Works with the PS5 pad (DualSense), over Bluetooth or a cable.** Other pads don't work yet. Got an Xbox or PS4 pad
+and want to add it? Pull requests are welcome, and [`src/pad.rs`](src/pad.rs) is the place to start.
+
 1. **[Download DeckHand-Setup.exe](https://github.com/dumb0ctopus/deckhand/releases/latest/download/DeckHand-Setup.exe)** and open it. If you play games, tick **Add game support**.
 2. **Connect your pad.** Plug it in, or hold **Create** and **PS** until the light flashes, then add it under
    Windows' Bluetooth settings.
