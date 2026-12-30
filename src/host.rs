@@ -930,6 +930,7 @@ pub fn run_pad(app: AppHandle) {
         // When something was last seen in its jack. It flickers while it is being pushed in.
         let (mut plugged, mut muted) = (None::<Instant>, false);
         let (mut plug, mut ear, mut tried) = (padsound::Plug::default(), None::<padsound::Player>, None::<Instant>);
+        let mut clock = padsound::Clock::default();
         // It can be here both ways. On a cable, Windows has its sound and microphone, so that one is used while
         // there is one. It may also be on a cable to something else, which isn't looked for again and again.
         let (mut turned_up, mut looks, mut looked) = (false, 0, Instant::now());
@@ -945,6 +946,9 @@ pub fn run_pad(app: AppHandle) {
                 Ok(Some(Report::State(s))) => {
                     heard = Instant::now();
                     battery = s.battery.or(battery);
+                    if let Some(t) = s.clock {
+                        clock.look(t, heard);
+                    }
                     if s.contacts & 3 != 0 {
                         plugged = Some(heard);
                     }
@@ -1020,6 +1024,7 @@ pub fn run_pad(app: AppHandle) {
                 }
                 (tried, asked, stops, spoke, heard) = (None, None, 0, None, Instant::now());
                 turned_up = false;
+                clock = Default::default();
                 padmic::NEAR.store(pad.bluetooth, Relaxed);
                 ses.afresh();
                 *shared(&app).pad_serial.lock().unwrap() = Some(pad.serial.clone());

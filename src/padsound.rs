@@ -7,8 +7,8 @@ use crate::padmic;
 use opus_rs::{Application, Bandwidth, OpusEncoder};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering::Relaxed};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{Interface, Owned, HSTRING};
 use windows::Win32::Foundation::HANDLE;
@@ -24,19 +24,35 @@ pub const RATE: usize = 45000;
 /// Samples in an Opus frame, on each side, and the bytes they are packed into.
 const FRAME: usize = 480;
 const SIZE: usize = 200;
-/// Samples in a report, on each side, and how long they last.
+/// Samples in a report, on each side.
 pub const BLOCK: usize = FRAME * 2;
-const STEP: Duration = Duration::from_nanos(21_333_333);
-/// How much the pad keeps in hand, in about as many ms. Bluetooth stands still for 70 ms now and then, and rarely
-/// for longer, more so next to Wi-Fi on 2.4 GHz, and then it plays on from this. Measured with its own microphone:
-/// at 40, as the PS5 asks for, it breaks off when nothing comes for 60 ms. At 128 it bridges 120 ms, and everything
-/// is heard 80 ms later. It is the most that is known to work.
-const HOLD: u8 = 128;
-/// Silent reports sent ahead of the sound, to fill that. More are thrown away.
-const LEAD: u32 = 8;
-/// How loud the pad's jack is, up to 0x7f. A step is about 1 dB and 100 is meant for full strength, so this is
-/// 20 dB below: a PC at 100% is not too much for an ear. The rest is done by turning the samples down.
-const LOUD: u8 = 0x50;
+/// How long the pad takes to play them, by its own clock: 64/3000 of a second and 215 millionths more. Its own
+/// microphone heard 211.6 more, over three minutes. Sent without them, the reports pile up in the pad. After a good
+/// minute it is full and throws a lot away, and then every hold-up is heard. The rest is to be on the safe side: it
+/// leaves the pad with 12 ms less in hand after an hour.
+const STEP: Duration = Duration::from_nanos(21_337_920);
+/// How much the pad keeps in hand. Bluetooth stands still for 70 ms now and then, and for 90 ms twice a minute while
+/// Wi-Fi is busy on 2.4 GHz, and then it plays on from this. Measured with its own microphone: at 40, as the PS5 asks
+/// for, it breaks off when nothing comes for 60 ms, at 128 for 120 ms, and at 192 it still bridges that. 255 is no
+/// better.
+const HOLD: u8 = 192;
+/// Silent reports sent ahead of the sound, to fill that. If the pad gets too many, it goes back and forth by 240 ms, a
+/// crackle that doesn't end. With 8 it did as soon as Bluetooth stood still at a start. With 6 it takes 40 ms more than
+/// that, and still bridges 130 ms.
+const LEAD: u32 = 6;
+/// When reports are so many times their length late, the pad has played all it had.
+const GONE: u32 = 8;
+/// How long the pad may be silent before Bluetooth is taken to stand still. It reports 500 times a second, and 999
+/// of 1000 reports come within 17 ms.
+const STILL: Duration = Duration::from_millis(20);
+/// So long after a start the pad may not be playing yet. If Bluetooth stands still then, it begins that much later.
+const BEGINS: Duration = Duration::from_millis(40);
+/// Loud sound comes out of Opus with peaks beyond full strength, where the pad would cut them off. So it is packed at
+/// half of it, 6 dB below.
+const HALF: f32 = 0.5;
+/// How loud the pad's jack is, up to 0x7f. A step is about 1 dB and 100 is meant for full strength. With the 6 dB from
+/// above it is 20 dB below: a PC at 100% is not too much for an ear. The rest is done by turning the samples down.
+const LOUD: u8 = 0x56;
 /// An earpiece may already be in an ear: the sound starts this quiet and grows by this much a report,
 /// which takes it from -50 dB to all of it in two seconds.
 const FAINT: f32 = 0.003;
@@ -44,12 +60,20 @@ const GROW: f32 = 1.064;
 /// Below this is silence. After so much of it nothing is sent, which spares the pad's battery.
 const SILENT: f32 = 1e-4;
 const ENOUGH: usize = RATE * 5;
+/// How long a report waits for sound that the PC is late with. The pad plays on meanwhile from what it has in hand,
+/// but that has to last for Bluetooth too.
+const PATIENCE: Duration = Duration::from_millis(40);
 
 /// Sound is on its way to the pad. Its reports then say whether the microphone is wanted, and nothing else may.
 pub static LIVE: AtomicBool = AtomicBool::new(false);
 /// DeckHand keeps the PC's speakers muted, so to the user the PC isn't. And someone asked it for real quiet.
 pub static HUSHED: AtomicBool = AtomicBool::new(false);
 pub static QUIET: AtomicBool = AtomicBool::new(false);
+/// How much later it is by the PC's clock than by the pad's, in ns, since the pad came.
+static LATE: AtomicI64 = AtomicI64::new(0);
+/// When the pad was last heard, and the last time Bluetooth stood still: when that ended, and how long it was.
+static HEARD: Mutex<(Option<Instant>, Option<Gap>)> = Mutex::new((None, None));
+type Gap = (Instant, Duration);
 /// How many are at it, and whether DeckHand is quitting.
 static PLAYING: AtomicU32 = AtomicU32::new(0);
 static DONE: AtomicBool = AtomicBool::new(false);
@@ -141,21 +165,90 @@ impl Plug {
     }
 }
 
+// --- the pad's clock --------------------------------------------------------------------------
+
+/// Follows the pad's clock, which its playing goes by. Were the reports sent by the PC's, they would slowly pile up in
+/// the pad until it throws some away, or leave it with less and less in hand.
+#[derive(Default)]
+pub struct Clock {
+    /// When it was first looked at, what it said last, and how far it has gone, in thirds of a microsecond.
+    from: Option<Instant>,
+    was: u32,
+    gone: u64,
+    /// The soonest that a report came in this second. They only ever come late.
+    since: Option<Instant>,
+    best: Option<i64>,
+    /// How late it is by that, evened out, how many seconds went into it, and how many in a row didn't fit.
+    late: i64,
+    seconds: i64,
+    odd: u32,
+    /// The same, but it goes on when the pad's clock starts again.
+    all: i64,
+}
+
+impl Clock {
+    /// `ticks` is what the pad's clock says in a report that came just now.
+    pub fn look(&mut self, ticks: u32, now: Instant) {
+        // By the pad's clock: if only DeckHand was busy, the reports were kept for it, and none is missing.
+        let gap = Duration::from_nanos(ticks.wrapping_sub(self.was) as u64 * 1000 / 3);
+        let mut h = HEARD.lock().unwrap();
+        h.0 = Some(now);
+        if self.from.is_some() && gap > STILL && gap < Duration::from_secs(1) {
+            h.1 = Some((now, gap));
+        }
+        drop(h);
+        self.follow(ticks, now);
+        LATE.store(self.all, Relaxed);
+    }
+
+    fn follow(&mut self, ticks: u32, now: Instant) {
+        let (Some(from), Some(since)) = (self.from, self.since) else {
+            *self = Clock { from: Some(now), since: Some(now), was: ticks, all: self.all, ..Clock::default() };
+            return;
+        };
+        self.gone += ticks.wrapping_sub(self.was) as u64;
+        self.was = ticks;
+        let late = (now - from).as_nanos() as i64 - (self.gone * 1000 / 3) as i64;
+        self.best = Some(self.best.map_or(late, |b| b.min(late)));
+        if now - since < Duration::from_secs(1) {
+            return;
+        }
+        let best = self.best.take().unwrap_or(late);
+        self.since = Some(now);
+        if self.seconds == 0 {
+            (self.late, self.seconds) = (best, 1);
+        } else if (best - self.late).abs() > 5_000_000 {
+            self.odd += 1;
+            if self.odd == 5 {
+                self.from = None;
+            }
+        } else {
+            self.odd = 0;
+            self.seconds = (self.seconds + 1).min(16);
+            let step = (best - self.late) / self.seconds;
+            self.late += step;
+            self.all += step;
+        }
+    }
+}
+
 // --- from the PC to the pad -------------------------------------------------------------------
 
 /// Sound that was heard and not sent yet. It comes in lumps and by another clock than the pad's, so a little is
-/// kept spare, and now and then a few milliseconds are left out or said twice, blended so that it isn't heard.
+/// kept spare. To keep it so, all of it is played a tiny bit faster or slower, which nobody hears: a thousandth is
+/// less than two hundredths of a tone.
 pub struct Queue {
     q: VecDeque<[f32; 2]>,
     /// It is being played. If not, it is gathering.
     on: bool,
+    /// How far it has got from one sample to the next, and how many samples it moves on for each that it gives.
+    at: f64,
+    pace: f64,
     /// What is to be left when a block was taken, against sound that comes late.
     spare: usize,
-    /// The least that was left lately, and how many times that was looked at.
-    low: usize,
+    /// The least that was left lately and just before that, and how many times that was looked at.
+    low: [isize; 2],
     looks: u32,
-    /// How many to leave out next time, or to say twice.
-    fix: isize,
     /// When the first of what it gathers came, and when it last ran dry.
     since: Option<Instant>,
     dry: Option<Instant>,
@@ -167,10 +260,36 @@ pub struct Queue {
 
 const SPARE: usize = RATE / 100;
 const BLEND: usize = 240;
+/// What is too much or too little is made up for in so many samples, but never faster than this.
+const CATCH_UP: f64 = 5.0 * RATE as f64;
+const FASTEST: f64 = 0.003;
+/// Samples on each side that one between two others is worked out from, and how finely.
+const WING: usize = 16;
+const FINE: usize = 256;
+
+/// How much each of the samples around it counts, for every place between two of them: a windowed sinc.
+fn weights() -> &'static [[f32; WING * 2]] {
+    static W: OnceLock<Vec<[f32; WING * 2]>> = OnceLock::new();
+    W.get_or_init(|| {
+        (0..=FINE)
+            .map(|p| {
+                let w: [f64; WING * 2] = std::array::from_fn(|i| {
+                    let x = i as f64 - (WING - 1) as f64 - p as f64 / FINE as f64;
+                    let (a, b) = (std::f64::consts::PI * x, std::f64::consts::PI * x / WING as f64);
+                    let sinc = if x.abs() < 1e-9 { 1.0 } else { a.sin() / a };
+                    // Blackman's window.
+                    sinc * (0.42 + 0.5 * b.cos() + 0.08 * (2.0 * b).cos())
+                });
+                let all: f64 = w.iter().sum();
+                w.map(|v| (v / all) as f32)
+            })
+            .collect()
+    })
+}
 
 impl Queue {
     pub fn new() -> Self {
-        Queue { q: VecDeque::new(), on: false, spare: SPARE, low: usize::MAX, looks: 0, fix: 0, since: None, dry: None, quiet: ENOUGH, volume: 0.0 }
+        Queue { q: VecDeque::new(), on: false, at: 0.0, pace: 1.0, spare: SPARE, low: [isize::MAX; 2], looks: 0, since: None, dry: None, quiet: ENOUGH, volume: 0.0 }
     }
 
     /// Takes in what was heard, left and right in turn. True if there was more to it than silence.
@@ -185,6 +304,9 @@ impl Queue {
         if !self.on && self.since.is_none() {
             if loud {
                 self.since = Some(now);
+                // Before the first there was silence.
+                self.at = 0.0;
+                (1..WING).for_each(|_| self.q.push_front([0.0; 2]));
             } else {
                 self.q.clear();
             }
@@ -197,7 +319,12 @@ impl Queue {
 
     /// Enough for a start, or all there is of a short sound.
     fn ready(&self, now: Instant) -> bool {
-        self.on || self.q.len() >= BLOCK + self.spare || self.since.is_some_and(|t| now - t > Duration::from_millis(60))
+        self.on || self.q.len() >= BLOCK + self.spare + WING * 2 || self.since.is_some_and(|t| now - t > Duration::from_millis(60))
+    }
+
+    /// It is being played, and there isn't enough for the next block.
+    fn short(&self) -> bool {
+        self.on && (self.at + (BLOCK - 1) as f64 * self.pace) as usize + WING * 2 > self.q.len()
     }
 
     /// The next block, or silence until there is enough for one.
@@ -213,66 +340,68 @@ impl Queue {
             // If it went on right after it ran dry, it was late: keep more. Else it had come to its end.
             let late = self.dry.is_some_and(|t| now - t < Duration::from_millis(150));
             self.spare = if late { (self.spare + SPARE / 2).min(SPARE * 4) } else { SPARE };
-            (self.on, self.low, self.looks, self.fix) = (true, usize::MAX, 0, 0);
+            (self.on, self.pace, self.low, self.looks) = (true, 1.0, [isize::MAX; 2], 0);
         }
-        let due = BLOCK + self.spare + behind;
-        if self.q.len() > due + RATE / 10 {
-            self.fix = (self.q.len() - due) as isize;
+        // Far too much after a hold-up. That would take too long to make up for.
+        if self.q.len() > BLOCK + self.spare + behind + RATE / 10 {
+            self.skip(behind);
         }
-        if self.q.len() >= BLOCK {
-            let fix = std::mem::take(&mut self.fix);
-            self.splice(fix);
-        }
-        let n = self.q.len().min(BLOCK);
-        for (o, s) in out.chunks_exact_mut(2).zip(self.q.drain(..n)) {
-            o.copy_from_slice(&s);
-        }
+        let n = self.play(out);
+        let k = n.min(BLEND);
+        let mut fade = |i: usize, t: usize| out[i * 2..i * 2 + 2].iter_mut().for_each(|v| *v *= t as f32 / k as f32);
         if start {
-            let k = n.min(BLEND);
-            (0..k).for_each(|i| out[i * 2..i * 2 + 2].iter_mut().for_each(|v| *v *= i as f32 / k as f32));
+            (0..k).for_each(|i| fade(i, i));
         }
         if n < BLOCK {
-            let k = n.min(BLEND);
-            (0..k).for_each(|i| out[(n - 1 - i) * 2..(n - i) * 2].iter_mut().for_each(|v| *v *= i as f32 / k as f32));
+            (0..k).for_each(|i| fade(n - 1 - i, i));
+            self.q.clear();
             (self.on, self.since, self.dry) = (false, None, Some(now));
             self.quiet = self.quiet.saturating_add(BLOCK - n);
             return;
         }
-        self.low = self.low.min(self.q.len());
+        let left = self.q.len() as isize - (WING * 2 + behind) as isize;
+        self.low[0] = self.low[0].min(left);
+        let more = self.low[0].min(self.low[1]) - self.spare as isize;
+        let to = 1.0 + (more as f64 / CATCH_UP).clamp(-FASTEST, FASTEST);
+        self.pace += (to - self.pace) / 16.0;
+        // Half a second.
         self.looks += 1;
-        // Once a second: if there was always more than need be, it is only delay.
-        if self.looks == 47 {
-            let more = self.low as isize - self.spare as isize;
-            self.fix = if more > BLEND as isize { more } else if more < -(SPARE as isize / 2) { -(BLEND as isize) } else { 0 };
-            (self.low, self.looks) = (usize::MAX, 0);
+        if self.looks == 24 {
+            (self.low, self.looks) = ([isize::MAX, self.low[0]], 0);
         }
     }
 
-    /// Leaves out what is too old to be played.
-    fn skip(&mut self) {
-        let old = self.q.len().saturating_sub(BLOCK + self.spare);
-        self.splice(old as isize);
+    /// Fills the block at the pace it has now. Gives how many samples there were.
+    fn play(&mut self, out: &mut [f32; BLOCK * 2]) -> usize {
+        let (w, q) = (weights(), self.q.make_contiguous());
+        let (mut at, mut n) = (self.at, 0);
+        for o in out.chunks_exact_mut(2) {
+            let Some(s) = q.get(at as usize..at as usize + WING * 2) else { break };
+            let p = at.fract() * FINE as f64;
+            let (a, b, t) = (&w[p as usize], &w[p as usize + 1], p.fract() as f32);
+            for ((s, a), b) in s.iter().zip(a).zip(b) {
+                let g = a + (b - a) * t;
+                o[0] += s[0] * g;
+                o[1] += s[1] * g;
+            }
+            at += self.pace;
+            n += 1;
+        }
+        self.q.drain(..(at as usize).min(self.q.len()));
+        self.at = at.fract();
+        n
     }
 
-    /// Leaves out `n` samples at the front, or says that many twice if it is negative.
-    fn splice(&mut self, n: isize) {
+    /// Leaves out what is too old to be played, blended so that it isn't a crack.
+    fn skip(&mut self, behind: usize) {
         let q = &mut self.q;
-        let blend = |a: [f32; 2], b: [f32; 2], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-        if n > 0 {
-            let n = (n as usize).min(q.len());
-            let k = BLEND.min(q.len() - n);
-            for i in 0..k {
-                q[n + i] = blend(q[i], q[n + i], (i as f32 + 0.5) / k as f32);
-            }
-            q.drain(..n);
-        } else if n < 0 {
-            let n = n.unsigned_abs().min(q.len() / 2);
-            let first: Vec<_> = q.iter().take(n).copied().collect();
-            for i in 0..n {
-                q[i] = blend(q[n + i], first[i], (i as f32 + 0.5) / n as f32);
-            }
-            first.into_iter().rev().for_each(|s| q.push_front(s));
+        let n = q.len().saturating_sub(BLOCK + self.spare + WING * 2 + behind);
+        let k = BLEND.min(q.len() - n);
+        for i in 0..k {
+            let (a, b, t) = (q[i], q[n + i], (i as f32 + 0.5) / k as f32);
+            q[n + i] = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
         }
+        q.drain(..n);
     }
 }
 
@@ -287,6 +416,17 @@ pub struct Stream {
     sent: u32,
     seq: u8,
     count: u8,
+    /// How much later the pad's clock made the reports go out so far, in ns, and should have.
+    late: i64,
+    pub pads_late: i64,
+    /// When it started, when the pad was last heard, and when Bluetooth last stood still, the last time also as it was
+    /// made up for.
+    from: Option<Instant>,
+    pub heard: Option<Instant>,
+    pub gap: Option<Gap>,
+    seen: Option<Gap>,
+    /// What is too old is to be left out before the next block.
+    behind: bool,
     /// How much of the sound is let through by now.
     pub gain: f32,
     frames: [[u8; SIZE]; 2],
@@ -299,7 +439,7 @@ impl Stream {
         opus.use_cbr = true;
         opus.complexity = 5;
         opus.set_bandwidth(Bandwidth::Fullband);
-        Some(Stream { opus, queue, due: None, lead: 0, sent: 0, seq: 0, count: 0, gain: 0.0, frames: [[0; SIZE]; 2] })
+        Some(Stream { opus, queue, due: None, lead: 0, sent: 0, seq: 0, count: 0, late: 0, pads_late: 0, from: None, heard: None, gap: None, seen: None, behind: false, gain: 0.0, frames: [[0; SIZE]; 2] })
     }
 
     fn seq(&mut self) -> u8 {
@@ -307,12 +447,33 @@ impl Stream {
         self.seq
     }
 
+    /// If Bluetooth stood still before the pad began to play, or for longer than it could play on, the pad is that much
+    /// later from now on. Were the reports sent as before, there would be too many in it for as long as it plays, and it
+    /// would play them in the wrong order. True while it stands still at a start: then nothing more may go out.
+    fn held_up(&mut self, now: Instant) -> bool {
+        if let Some((end, long)) = self.gap.filter(|_| self.gap != self.seen) {
+            self.seen = self.gap;
+            if let (Some(due), Some(from)) = (self.due, self.from) {
+                let after = end.saturating_duration_since(from);
+                let later = if after < long + BEGINS { long.min(after) } else { long.saturating_sub(STEP * LEAD) };
+                self.due = Some(due + later);
+                self.behind |= !later.is_zero();
+            }
+        }
+        let still = self.heard.map_or(Duration::ZERO, |h| now.saturating_duration_since(h));
+        // After a second it isn't Bluetooth.
+        still > STILL && still < Duration::from_secs(1) && self.lead == 0 && self.from.is_none_or(|f| now < f + BEGINS + still)
+    }
+
     /// The report to send now. Ask again at once until there is none, then after `wait`.
     pub fn next(&mut self, now: Instant, mic: bool) -> Option<Vec<u8>> {
+        if self.held_up(now) {
+            return None;
+        }
         // So late that the pad has played all it had: start over, with what is new.
-        if self.due.is_some_and(|d| now > d + STEP * LEAD) {
-            self.due = None;
-            self.queue.lock().unwrap().skip();
+        if self.due.is_some_and(|d| now > d + STEP * GONE) {
+            (self.due, self.from) = (None, None);
+            self.queue.lock().unwrap().skip(0);
         }
         let mut out = [0.0; BLOCK * 2];
         {
@@ -321,15 +482,16 @@ impl Stream {
             match self.due {
                 None if !q.ready(now) => return None,
                 None => {
-                    self.due = Some(now);
-                    (self.lead, self.sent) = (LEAD, 0);
+                    (self.due, self.from, self.behind) = (Some(now), Some(now), false);
+                    (self.lead, self.sent, self.late) = (LEAD, 0, self.pads_late);
                 }
                 Some(_) if q.quiet > ENOUGH => {
                     *q = Queue { volume: q.volume, ..Queue::new() };
-                    self.due = None;
+                    (self.due, self.from) = (None, None);
                     return None;
                 }
                 Some(d) if now < d => return None,
+                Some(d) if self.lead == 0 && q.short() && now < d + PATIENCE => return None,
                 Some(_) => {}
             }
             // Set up before the first sound, and once more a second later in case that got lost. Not over and
@@ -343,9 +505,15 @@ impl Stream {
             if self.lead > 0 {
                 self.lead -= 1;
             } else {
-                let behind = self.due.map_or(Duration::ZERO, |d| now - d).as_secs_f32();
-                q.take(&mut out, now, (behind * RATE as f32) as usize);
-                self.due = self.due.map(|d| d + STEP);
+                let behind = (self.due.map_or(Duration::ZERO, |d| now - d).as_secs_f32() * RATE as f32) as usize;
+                if std::mem::take(&mut self.behind) {
+                    q.skip(behind);
+                }
+                q.take(&mut out, now, behind);
+                // A little at a time.
+                let more = (self.pads_late - self.late).clamp(-20_000, 20_000);
+                self.late += more;
+                self.due = self.due.map(|d| d + Duration::from_nanos((STEP.as_nanos() as i64 + more) as u64));
                 self.turn_to(q.volume, &mut out);
             }
         }
@@ -364,14 +532,14 @@ impl Stream {
         self.gain = volume.clamp(0.0, 1.0).min(from.max(FAINT) * GROW);
         let n = out.len() as f32;
         for (i, v) in out.iter_mut().enumerate() {
-            *v = (*v * (from + (self.gain - from) * i as f32 / n)).clamp(-1.0, 1.0);
+            *v = (*v * (from + (self.gain - from) * i as f32 / n)).clamp(-1.0, 1.0) * HALF;
         }
     }
 
     /// How long to wait before asking again.
     pub fn wait(&self, now: Instant) -> Duration {
-        let most = Duration::from_millis(10);
-        self.due.map_or(most, |d| d.saturating_duration_since(now).min(most))
+        let (least, most) = (Duration::from_millis(1), Duration::from_millis(10));
+        self.due.map_or(most, |d| d.saturating_duration_since(now).clamp(least, most))
     }
 
     pub fn playing(&self) -> bool {
@@ -446,6 +614,8 @@ fn play(pad: &hidapi::HidDevice, stop: &AtomicBool, note: Option<&Path>) {
         let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
         let mut failed = 0;
         while !over() {
+            s.pads_late = LATE.load(Relaxed);
+            (s.heard, s.gap) = *HEARD.lock().unwrap();
             let r = s.next(Instant::now(), padmic::OPEN.load(Relaxed));
             LIVE.store(s.playing(), Relaxed);
             match r {
@@ -823,17 +993,58 @@ mod tests {
         s.chunks(2).map(|v| v[0]).collect::<Vec<_>>().windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max)
     }
 
+    /// How far the tone is from going on as it should: each sample of a sine follows from the two before it.
+    fn bent(s: &[f32]) -> f32 {
+        let c = 2.0 * (440.0 * std::f64::consts::TAU / RATE as f64).cos() as f32;
+        s.chunks(2).map(|v| v[0]).collect::<Vec<_>>().windows(3).map(|w| (w[2] - c * w[1] + w[0]).abs()).fold(0.0, f32::max)
+    }
+
     #[test]
     fn two_clocks_that_differ_neither_pile_up_nor_run_dry() {
         // Real ones differ by less than a tenth of this.
-        for fast in [1.0, 1.001, 0.999] {
-            let (all, left, dry) = run(200, fast, |i| (i * 7 % 13) as f64 * 0.0003);
-            assert_eq!(dry, 0, "{fast}");
-            let most = left[100..].iter().max().unwrap() * 1000 / RATE;
-            assert!(most < 35, "{fast}: {most} ms");
-            // A break would be a jump. The tone itself moves by 0.031 at most.
-            assert!(steepest(&all) < 0.04, "{fast}: {}", steepest(&all));
+        std::thread::scope(|t| {
+            for fast in [1.0, 1.001, 0.999] {
+                t.spawn(move || {
+                    let (all, left, dry) = run(200, fast, |i| (i * 7 % 13) as f64 * 0.0003);
+                    assert_eq!(dry, 0, "{fast}");
+                    let most = left[100..].iter().max().unwrap() * 1000 / RATE;
+                    assert!(most < 35, "{fast}: {most} ms");
+                    // Nothing is left out or said twice. 5 ms of it, however well blended, would make this ten times
+                    // as much.
+                    let b = bent(&all[RATE * 2..]);
+                    assert!(b < 1e-4, "{fast}: {b}");
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn sound_the_pc_is_late_with_is_waited_for() {
+        // Now and then nothing comes for up to 45 ms, and then all of it.
+        let t = Instant::now();
+        let (mut s, q) = stream();
+        s.gain = 1.0;
+        let (mut sent, mut lump, mut last, mut most) = (Vec::new(), 0, 0, 0);
+        for i in 0..10_000u64 {
+            let now = t + ms(i);
+            let held_up = i > 1500 && i % 700 < 45;
+            while !held_up && (lump + 1) * 10 <= i as usize {
+                q.lock().unwrap().push(&tone(lump * 450, 450, 0.5), now);
+                lump += 1;
+            }
+            let r = all_now(&mut s, now);
+            if !r.is_empty() {
+                most = most.max(i - last);
+                last = i;
+            }
+            sent.extend(r);
         }
+        // The pad bridges three times as much.
+        assert!(most <= 65, "{most} ms");
+        let heard: Vec<f32> = hear(&sent).chunks(2).map(|v| v[0]).collect();
+        let heard = &heard[RATE * 2..RATE * 9];
+        let ups: Vec<usize> = (1..heard.len()).filter(|i| heard[i - 1] < 0.0 && heard[*i] >= 0.0).collect();
+        assert!(ups.windows(2).all(|w| (100..=105).contains(&(w[1] - w[0]))), "{:?}", ups.windows(2).map(|w| w[1] - w[0]).filter(|n| !(100..=105).contains(n)).collect::<Vec<_>>());
     }
 
     #[test]
@@ -867,8 +1078,12 @@ mod tests {
         std::iter::from_fn(|| s.next(now, false)).collect()
     }
 
-    /// What the pad would play of these reports.
+    /// What is heard of these reports. The jack makes up for what they are packed below full strength.
     fn hear(reports: &[Vec<u8>]) -> Vec<f32> {
+        unpack(reports).iter().map(|v| v / HALF).collect()
+    }
+
+    fn unpack(reports: &[Vec<u8>]) -> Vec<f32> {
         let mut d = OpusDecoder::new(48000, 2).unwrap();
         let mut all = Vec::new();
         for r in reports.iter().filter(|r| r[0] == 0x39) {
@@ -948,6 +1163,7 @@ mod tests {
         assert!((n as f64 - due).abs() < 3.0, "{n} {due}");
         // After a long hold-up it starts over rather than sending all it missed.
         let late = t + Duration::from_secs_f64(at + 0.3);
+        q.lock().unwrap().push(&tone(0, 13500, 0.5), late);
         assert_eq!(all_now(&mut s, late).len(), 2 + LEAD as usize);
         // After a short one it makes up for it, so that the pad has as much in hand as before.
         q.lock().unwrap().push(&tone(0, 4500, 0.5), late);
@@ -973,12 +1189,183 @@ mod tests {
         }
         let n = sent.iter().filter(|r| r[0] == 0x39).count() as f64;
         assert!((n - (7.96 * RATE as f64 / BLOCK as f64 + LEAD as f64)).abs() < 2.0, "{n}");
-        assert!(kept * 1000 / RATE < 40, "{} ms", kept * 1000 / RATE);
+        assert!(kept * 1000 / RATE < 45, "{} ms", kept * 1000 / RATE);
         // Every turn of the tone is there, and none is broken. In the first second it still finds its pace.
         let heard: Vec<f32> = hear(&sent).chunks(2).map(|v| v[0]).collect();
         let heard = &heard[RATE * 2..RATE * 7];
         let ups: Vec<usize> = (1..heard.len()).filter(|i| heard[i - 1] < 0.0 && heard[*i] >= 0.0).collect();
         assert!(ups.windows(2).all(|w| (99..=106).contains(&(w[1] - w[0]))), "{:?}", ups.windows(2).map(|w| w[1] - w[0]).filter(|n| !(99..=106).contains(n)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn follows_the_pads_clock() {
+        // It runs this much slower or faster. Its reports are late by up to 9 ms, and sometimes nothing comes for long.
+        for off in [11e-6, 100e-6, -100e-6] {
+            let t = Instant::now();
+            let mut c = Clock::default();
+            let (mut at, mut i) = (0.0, 0u64);
+            let mut then = 0;
+            while at < 1800.0 {
+                let late = (i * 7919 % 1000) as f64 * 9e-6 + if i % 5000 < 6 { 0.06 } else { 0.0 };
+                // It starts again on the way, as it does after 2^32.
+                let ticks = (at * (1.0 - off) * 3e6) as u64 + 4_000_000_000;
+                c.follow(ticks as u32, t + Duration::from_secs_f64(at + late));
+                if then == 0 && at > 600.0 {
+                    then = c.all;
+                }
+                at += 0.004;
+                i += 1;
+            }
+            let per_million = (c.all - then) as f64 / 1200.0 / 1000.0;
+            assert!((per_million - off * 1e6).abs() < 0.5, "{off}: {per_million}");
+        }
+    }
+
+    #[test]
+    fn a_pad_whose_clock_jumps_is_followed_from_there() {
+        let t = Instant::now();
+        let mut c = Clock::default();
+        for i in 0..60_000u64 {
+            let jump = if i > 30_000 { 777_777_777 } else { 0 };
+            c.follow((i * 12_000 + jump) as u32, t + ms(i * 4));
+        }
+        assert!(c.all.abs() < 100_000, "{}", c.all);
+    }
+
+    #[test]
+    fn sends_at_the_pads_pace() {
+        // Far more than real ones differ by: 40 ms in 20 seconds.
+        for off in [0.002, -0.002] {
+            let t = Instant::now();
+            let (mut s, q) = stream();
+            let mut n = 0;
+            for i in 0..2000u64 {
+                let now = t + ms(i * 10);
+                q.lock().unwrap().push(&tone(i as usize * 450, 450, 0.5), now);
+                s.pads_late = 7_000_000 + (i as f64 * 1e7 * off) as i64;
+                n += all_now(&mut s, now).iter().filter(|r| r[0] == 0x39).count();
+            }
+            let due = 19.97 * (1.0 - off) * RATE as f64 / BLOCK as f64 + LEAD as f64;
+            assert!((n as f64 - due).abs() < 1.5, "{off}: {n} {due}");
+        }
+    }
+
+    #[test]
+    fn nothing_piles_up_in_the_pad() {
+        // How long the pad takes for a report, by its own clock, as its microphone heard it.
+        let plays = 64.0 / 3000.0 * (1.0 + 211.6e-6);
+        for off in [0.0, 11e-6, -40e-6] {
+            let t = Instant::now();
+            let (mut s, q) = stream();
+            let (mut n, mut marks) = (0, Vec::new());
+            for i in 0..2000u64 {
+                let now = t + ms(i * 10);
+                q.lock().unwrap().push(&tone(i as usize * 450, 450, 0.5), now);
+                s.pads_late = (i as f64 * 1e7 * off) as i64;
+                n += all_now(&mut s, now).iter().filter(|r| r[0] == 0x39).count();
+                if [4, 1300, 1999].contains(&i) {
+                    marks.push((n, s.due.unwrap()));
+                }
+            }
+            // How much longer the reports took than the pad does to play them, in ms.
+            let more = |a: usize, b: usize| {
+                let (n, t) = (marks[b].0 - marks[a].0, marks[b].1 - marks[a].1);
+                (t.as_secs_f64() * (1.0 - off) / plays - n as f64) * plays * 1000.0
+            };
+            assert!(more(0, 1).abs() < 0.3, "{off}: {} ms", more(0, 1));
+            let hour = more(1, 2) * 3600.0 / 6.99;
+            assert!((0.0..25.0).contains(&hour), "{off}: {hour} ms less in hand after an hour");
+        }
+    }
+
+    #[test]
+    fn loud_sound_stays_below_full_strength() {
+        // Drums, a bang and a buzz, pressed against the limit as loud videos are.
+        let t = Instant::now();
+        let (mut s, q) = stream();
+        s.gain = 1.0;
+        let mut x = 1u32;
+        let mut noise = || {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            x as f32 / u32::MAX as f32 * 2.0 - 1.0
+        };
+        let mut sent = Vec::new();
+        for i in 0..400usize {
+            let v: Vec<f32> = (i * 450..i * 450 + 450)
+                .flat_map(|k| {
+                    let at = k as f32 / RATE as f32;
+                    let (beat, buzz) = (at % 0.5, (at * 110.0 * std::f32::consts::TAU).sin().signum() * 0.3);
+                    let v = (beat * 60.0 * std::f32::consts::TAU).sin() * (-9.0 * beat).exp() * 1.5 + noise() * (-3.0 * (at % 2.0)).exp() + buzz;
+                    [(v * 1.6).tanh(); 2]
+                })
+                .collect();
+            q.lock().unwrap().push(&v, t + ms(i as u64 * 10));
+            sent.extend(all_now(&mut s, t + ms(i as u64 * 10)));
+        }
+        let peaks: Vec<f32> = unpack(&sent).chunks(FRAME * 2).map(|f| f.iter().fold(0.0, |m: f32, v| m.max(v.abs()))).collect();
+        let over = |much: f32| peaks.iter().filter(|p| **p > much).count();
+        // Unpacking stops at 1. At full strength a good part of it would have been too much.
+        assert!(over(0.99) == 0 && over(HALF) > peaks.len() / 20, "{} and {} of {}", over(0.99), over(HALF), peaks.len());
+    }
+
+    /// Starts a sound while Bluetooth stands still from `from` to `to`, in ms since the start. Gives the most that a
+    /// made-up pad has in hand, and the least after a second, in ms. It begins to play with the sixth report.
+    fn start_with(from: i64, to: i64) -> (f64, f64) {
+        let t = Instant::now() + ms(1000);
+        let (mut s, q) = stream();
+        let at = |i: i64| t + ms((i + 500) as u64);
+        let (mut air, mut began) = (VecDeque::new(), 0);
+        let (mut hand, mut most, mut least, mut got, mut on) = (0.0f64, 0.0f64, f64::MAX, 0, false);
+        let mut ready = i64::MAX;
+        for i in -100..4000i64 {
+            if i % 10 == 0 {
+                q.lock().unwrap().push(&tone(0, 450, if i < 0 { 0.0 } else { 0.5 }), at(i));
+            }
+            let start = if ready == i64::MAX { i64::MAX / 2 } else { ready };
+            // It starts at 30 ms, when there is enough sound.
+            let still = (30 + from..30 + to).contains(&i);
+            if !still {
+                s.heard = Some(at(i));
+                if i == 30 + to {
+                    s.gap = Some((at(i), ms((to - from) as u64)));
+                }
+            }
+            for r in all_now(&mut s, at(i)) {
+                ready = ready.min(i);
+                air.push_back(r[0] == 0x39);
+            }
+            // One takes 4 ms.
+            if !still && i - began >= 4 {
+                if let Some(sound) = air.pop_front() {
+                    began = i;
+                    if sound {
+                        (got, hand) = (got + 1, hand + STEP.as_secs_f64() * 1000.0);
+                    }
+                    on |= got == 6;
+                }
+            }
+            if on {
+                hand = (hand - 1.0).max(0.0);
+                most = most.max(hand);
+                if i > start + 1000 {
+                    least = least.min(hand);
+                }
+            }
+        }
+        (most, least)
+    }
+
+    #[test]
+    fn a_start_that_is_held_up_does_not_overfill_the_pad() {
+        let (most, least) = start_with(9000, 9001);
+        for from in [-10, 0, 5, 20, 35, 60, 500] {
+            for long in [25, 40, 60, 90, 130] {
+                let (m, l) = start_with(from, from + long);
+                assert!(m < most + 22.0, "{long} ms from {from} on: {m} ms in hand, not {most}");
+                // What is missing after a hold-up is only what was needed to bridge it.
+                assert!(l > least - long as f64 - 5.0, "{long} ms from {from} on: {l} ms left, not {least}");
+            }
+        }
     }
 
     #[test]

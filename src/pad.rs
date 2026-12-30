@@ -62,6 +62,9 @@ pub struct PadState {
     pub contacts: u8,
     /// The microphone in use is that of an earpiece.
     pub headset: bool,
+    /// What its clock says, in thirds of a microsecond. It starts again after 24 minutes.
+    #[serde(skip)]
+    pub clock: Option<u32>,
 }
 
 fn axis(v: u8) -> f32 {
@@ -171,6 +174,7 @@ pub fn parse(r: &[u8], bluetooth: bool) -> Option<PadState> {
         charging: power == 1 || power == 2,
         contacts: d[53],
         headset: d[54] & 0x01 != 0,
+        clock: Some(u32::from_le_bytes([d[27], d[28], d[29], d[30]])),
     })
 }
 
@@ -390,6 +394,7 @@ mod tests {
         d[9] = 0x01; // PS
         d[17..19].copy_from_slice(&1638i16.to_le_bytes());
         d[23..25].copy_from_slice(&8192i16.to_le_bytes());
+        d[27..31].copy_from_slice(&0x89ab_cdef_u32.to_le_bytes());
         d[32] = 0x05;
         d[33] = 0x34;
         d[34] = 0x21;
@@ -401,7 +406,7 @@ mod tests {
         assert_eq!(s.r2, 1.0);
         assert_eq!(s.buttons, btn::CROSS | btn::UP | btn::RIGHT | btn::L1 | btn::PS);
         assert!((s.gyro[1] - 100.0).abs() < 0.1);
-        assert_eq!(s.accel[1], 1.0);
+        assert_eq!((s.accel[1], s.clock), (1.0, Some(0x89ab_cdef)));
         assert_eq!(s.touch[0], Some(Touch { id: 5, x: 0x134, y: 0x102 }));
         assert_eq!(s.touch[1], None);
         assert_eq!(s.battery, Some(65));
