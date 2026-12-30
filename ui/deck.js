@@ -609,11 +609,14 @@ function more() {
 function settings() {
   const c = boot.config;
   const set = async (key, value) => {
-    boot = { ...boot, ...(await invoke('set_option', { key, value })) };
+    state.refused = null;
+    boot = { ...boot, ...(await invoke('set_option', { key, value }).catch((why) => { state.refused = { key, text: String(why) }; })) };
     render({ keep: true });
   };
   const line = (key, name, about, value, act, keys = [['cross', 'Select']]) => {
     const el = item('opt', act, h('div', { class: 'name' }, name), value);
+    // Why it couldn't be changed just now.
+    if (state.refused?.key === key) about = state.refused.text;
     el.key = key;
     el.lit = strip;
     el.say = () => ({ name, about, sure: about, keys });

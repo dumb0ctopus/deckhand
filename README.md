@@ -248,7 +248,7 @@ cargo build --release          # target\release\deckhand.exe
 | `src/voice.rs`, `src/dictation.rs` | Voice typing: the models, the microphone and listening; then spoken words into typed ones |
 | `src/padmic.rs`, `src/padsound.rs` | The pad's microphone, and an earpiece plugged into it, over Bluetooth |
 | `src/cable.rs`, `src/driver.rs` | The pad's microphone in other apps, and adding VB-CABLE for it |
-| `src/rights.rs` | Running as administrator, and back |
+| `src/rights.rs`, `src/startup.rs` | Running as administrator, and back; starting with Windows |
 | `src/taskbar.rs` | The taskbar button |
 | `src/shell.rs`, `src/media.rs` | Windows, apps, icons and power; volume, music and films |
 | `ui/` | The deck, keyboard, wheel and notices. Serve the folder and open `deck.html` to work on it with stand-in data |

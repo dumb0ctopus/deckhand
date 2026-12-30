@@ -15,6 +15,7 @@ mod padsound;
 mod repair;
 mod rights;
 mod shell;
+mod startup;
 mod taskbar;
 mod text;
 mod voice;
@@ -28,7 +29,6 @@ use std::sync::atomic::Ordering::Relaxed;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_autostart::ManagerExt;
 
 type Res<T> = Result<T, String>;
 
@@ -78,7 +78,7 @@ fn boot(app: AppHandle) -> Value {
         "config": cfg,
         "actions": config::ACTIONS,
         "profiles": config::PROFILES,
-        "autostart": app.autolaunch().is_enabled().unwrap_or(false),
+        "autostart": startup::is_on(),
         "rights": rights::rights(),
     })
 }
@@ -461,9 +461,8 @@ fn remove_voice(id: String) -> Res<()> {
 #[tauri::command(async)]
 fn set_option(app: AppHandle, key: String, value: Value) -> Res<Value> {
     if key == "autostart" {
-        let a = app.autolaunch();
-        if value == json!(true) { a.enable() } else { a.disable() }.map_err(|e| e.to_string())?;
-        return Ok(json!({ "autostart": a.is_enabled().unwrap_or(false) }));
+        startup::set(value == json!(true))?;
+        return Ok(json!({ "autostart": startup::is_on() }));
     }
     // Set by name through JSON, so an unknown key or a wrong type is rejected as a whole.
     let mut v = serde_json::to_value(&**shared(&app).config.read().unwrap()).map_err(|e| e.to_string())?;
@@ -547,13 +546,13 @@ fn overlay(app: &tauri::App, label: &str, page: &str, w: f64, h: f64) -> tauri::
 
 fn main() {
     rights::start();
+    startup::tidy();
     let mut builder = tauri::Builder::default();
     // A scripted copy may run beside the real one.
     if std::env::var_os("DECKHAND_SCRIPT").is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| host::set_ui(app, Ui::Deck)));
     }
     builder
-        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, None))
         .manage(Shared::new())
         .invoke_handler(tauri::generate_handler![
             boot, windows, capture, apps, picture, films, sound, set_volume, media_command, activate, close_window,
