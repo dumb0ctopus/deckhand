@@ -59,13 +59,19 @@ pub fn on_desktop() -> bool {
 }
 
 pub fn starts_with_windows() -> bool {
-    CURRENT_USER.open(RUN).and_then(|k| k.get_string(NAME)).is_ok() || for_everyone().is_some()
+    CURRENT_USER.open(RUN).and_then(|k| k.get_string(NAME)).is_ok() || for_everyone(RUN).is_some()
 }
 
 /// Up to 0.3.0, DeckHand could set itself to start for everyone on the PC, from wherever it was then. Only if setup runs
 /// as administrator can that be found here and undone. Else the app does it when it next has those rights.
-fn for_everyone() -> Option<windows_registry::Key> {
-    LOCAL_MACHINE.options().read().write().open(RUN).ok().filter(|k| k.get_string(NAME).is_ok())
+fn for_everyone(list: &str) -> Option<windows_registry::Key> {
+    LOCAL_MACHINE.options().read().write().open(list).ok().filter(|k| k.get_value(NAME).is_ok())
+}
+
+fn forget_for_everyone() {
+    for k in [RUN, RUN_APPROVED].into_iter().filter_map(for_everyone) {
+        let _ = k.remove_value(NAME);
+    }
 }
 
 /// The setup file is this program, then the app, then the app's length and a mark.
@@ -225,9 +231,7 @@ fn register(p: &Package, dir: &Path, startup: bool) -> windows_registry::Result<
     } else {
         let _ = run.remove_value(NAME);
     }
-    if let Some(k) = for_everyone() {
-        let _ = k.remove_value(NAME);
-    }
+    forget_for_everyone();
     // Forget an old choice made in Task Manager, which would win over this one.
     if let Ok(k) = CURRENT_USER.create(RUN_APPROVED) {
         let _ = k.remove_value(NAME);
@@ -254,9 +258,7 @@ pub fn remove(dir: &Path, settings_too: bool, mut progress: impl FnMut(f32)) -> 
             let _ = k.remove_value(NAME);
         }
     }
-    if let Some(k) = for_everyone() {
-        let _ = k.remove_value(NAME);
-    }
+    forget_for_everyone();
     let _ = CURRENT_USER.remove_tree(UNINSTALL);
     // The browser engine's cache for the deck's windows.
     if let Some(p) = known(&FOLDERID_LocalAppData) {

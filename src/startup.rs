@@ -55,7 +55,9 @@ fn forget(list: &Key, path: &str) -> windows_registry::Result<()> {
 }
 
 fn change(mine: &Key, everyones: &Key, exe: &str, to: bool) -> Result<(), String> {
-    let old = forget(everyones, RUN).and_then(|_| forget(everyones, APPROVED));
+    let old = forget(everyones, RUN);
+    // What Task Manager noted about it starts nothing, so it may stay.
+    let _ = forget(everyones, APPROVED);
     if to { add(mine, exe) } else { forget(mine, RUN).and_then(|_| forget(mine, APPROVED)) }.map_err(|e| e.message())?;
     if !to && old.is_err() {
         return Err("An older DeckHand set this for everyone on this PC. Turn on Control administrator apps, then turn this off.".into());
@@ -65,7 +67,7 @@ fn change(mine: &Key, everyones: &Key, exe: &str, to: bool) -> Result<(), String
 
 fn take_over(mine: &Key, everyones: &Key, exe: &str) {
     let was = on(everyones);
-    if !listed(everyones) || forget(everyones, RUN).is_err() {
+    if forget(everyones, RUN).is_err() {
         return;
     }
     let _ = forget(everyones, APPROVED);
@@ -78,6 +80,7 @@ fn take_over(mine: &Key, everyones: &Key, exe: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::c_void;
     use windows_registry::Type;
 
     /// Two empty lists in a corner of the registry of their own, gone afterwards.
@@ -94,6 +97,7 @@ mod tests {
 
     impl Drop for Corner {
         fn drop(&mut self) {
+            [RUN, APPROVED].iter().filter(|p| self.2.open(p).is_ok()).for_each(|p| lock(&self.2, p, false));
             let _ = CURRENT_USER.remove_tree(&self.0);
         }
     }
@@ -162,21 +166,44 @@ mod tests {
         assert!(!listed(mine) && !listed(everyones));
     }
 
+    /// Lets nobody write to `path`, as an ordinary program finds the list for everyone, or everybody again.
+    fn lock(list: &Key, path: &str, to: bool) {
+        #[link(name = "advapi32")]
+        extern "system" {
+            fn ConvertStringSecurityDescriptorToSecurityDescriptorW(text: *const u16, revision: u32, out: *mut *mut c_void, size: *mut u32) -> i32;
+            fn RegSetKeySecurity(key: *mut c_void, what: u32, to: *const c_void) -> u32;
+        }
+        const WRITE_DAC: u32 = 0x40000;
+        const DACL: u32 = 4;
+        let k = list.options().access(WRITE_DAC).open(path).unwrap();
+        let text: Vec<u16> = if to { "D:P(A;;KR;;;WD)\0" } else { "D:P(A;;KA;;;WD)\0" }.encode_utf16().collect();
+        let mut rules = std::ptr::null_mut();
+        // What it gives is never freed. It is a few bytes.
+        unsafe {
+            assert_ne!(ConvertStringSecurityDescriptorToSecurityDescriptorW(text.as_ptr(), 1, &mut rules, std::ptr::null_mut()), 0);
+            assert_eq!(RegSetKeySecurity(k.as_raw(), DACL, rules), 0);
+        }
+    }
+
     #[test]
     fn an_ordinary_program_says_that_it_may_not() {
-        // The real list for everyone. An administrator could change it, and a test mustn't.
-        if LOCAL_MACHINE.options().write().open(RUN).is_ok() {
-            return;
-        }
         let c = Corner::new("denied");
-        let mine = &c.1;
-        let there = exe(LOCAL_MACHINE);
+        let (mine, everyones) = (&c.1, &c.2);
+        add(everyones, ELSEWHERE).unwrap();
+        everyones.create(APPROVED).unwrap().set_bytes(NAME, Type::Bytes, &[2; 12]).unwrap();
+        [RUN, APPROVED].iter().for_each(|p| lock(everyones, p, true));
         add(mine, HERE).unwrap();
-        assert_eq!(change(mine, LOCAL_MACHINE, HERE, false).is_err(), there.is_some());
-        assert!(!listed(mine));
-        take_over(mine, LOCAL_MACHINE, HERE);
+        assert!(change(mine, everyones, HERE, false).is_err());
+        assert!(!listed(mine) && on(everyones));
+        take_over(mine, everyones, HERE);
         assert!(!listed(mine), "or it would start twice");
-        change(mine, LOCAL_MACHINE, HERE, true).unwrap();
-        assert!(on(mine) && exe(LOCAL_MACHINE) == there);
+        change(mine, everyones, HERE, true).unwrap();
+        assert!(on(mine) && exe(everyones).as_deref() == Some(ELSEWHERE));
+        // Once the entry is gone there is nothing to say, also if Task Manager's note about it is left.
+        lock(everyones, RUN, false);
+        forget(everyones, RUN).unwrap();
+        lock(everyones, RUN, true);
+        change(mine, everyones, HERE, false).unwrap();
+        assert!(!on(mine) && !on(everyones));
     }
 }
